@@ -1,0 +1,18 @@
+{
+  "calibration_source": "statcast_stratified_pitches",
+  "high_stress_inning_rate": 0.0826,
+  "inning_pitches_mean": 15.353,
+  "inning_pitches_std": 6.098,
+  "platoon_opp_hand_mult": 1.0229,
+  "platoon_same_hand_mult": 0.9728,
+  "sample_pa": 12614,
+  "sample_pitcher_innings": 3197,
+  "sample_pitches": 49405,
+  "season": 2025,
+  "tto_multipliers": [
+    0.9685,
+    1.031,
+    1.0881,
+    1.22
+  ]
+}

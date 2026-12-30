@@ -1,18 +1,20 @@
 """162-game Monte Carlo pitching-staff simulation engine.
 
 Models inning-by-inning runs allowed across real MLB off-day schedule cadence,
-Times Through the Order (TTO) penalties, Leverage Index deployment, rolling
-pitch-budget fatigue with live side-sessions, empirical IL injury draws, and
-AAA replacement-level call-ups.
+Times Through the Order (TTO) penalties, L/R platoon pockets (respecting the
+3-batter minimum), extra innings with ghost-runner leverage, rolling pitch-budget
+fatigue with live side-sessions, empirical IL injury draws, and AAA replacement
+call-ups.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -35,14 +37,17 @@ from outgetter.sim.fatigue import (
     traditional_starter_policy,
 )
 
+if TYPE_CHECKING:
+    from outgetter.data.statcast_calibration import EmpiricalCalibration
+
 DEFAULT_TTO_MULTIPLIERS: tuple[float, float, float, float] = (0.94, 1.00, 1.11, 1.22)
 DEFAULT_IL_RATES: dict[str, tuple[float, float]] = {
-    # (stints_per_100_ip, mean_stint_days)
     COHORT_STARTER: (0.45, 36.0),
     COHORT_RELIEVER: (0.40, 28.0),
     COHORT_OUTGETTER: (0.42, 30.0),
     "other_depth": (0.42, 30.0),
 }
+MAX_SIM_INNINGS = 14
 
 
 @dataclass(frozen=True)
@@ -63,12 +68,33 @@ class SimulationConfig:
     min_available_pitches: int = 12
     hybrid_closer_count: int = 2
     tto_multipliers: tuple[float, float, float, float] = DEFAULT_TTO_MULTIPLIERS
+    platoon_same_hand_mult: float = 0.94
+    platoon_opp_hand_mult: float = 1.04
+    enable_platoon_matching: bool = True
+    enable_extra_innings: bool = True
+    ghost_runner_run_factor: float = 1.45
+    inning_pitches_std: float = 3.6
     league_runs_per_game: float = 4.45
     ra_per_er: float = 1.09
     pythag_exponent: float = 1.83
     replacement_fip: float = 5.20
     enable_live_side_sessions: bool = True
     enable_il_injuries: bool = True
+
+    @classmethod
+    def from_calibration(
+        cls,
+        calibration: EmpiricalCalibration,
+        **overrides: object,
+    ) -> SimulationConfig:
+        """Build a ``SimulationConfig`` seeded with empirical Statcast calibration."""
+        base = cls(
+            tto_multipliers=calibration.tto_multipliers,
+            platoon_same_hand_mult=calibration.platoon_same_hand_mult,
+            platoon_opp_hand_mult=calibration.platoon_opp_hand_mult,
+            inning_pitches_std=calibration.inning_pitches_std,
+        )
+        return replace(base, **overrides)  # type: ignore[arg-type]
 
     def outgetter_policy(self) -> FatiguePolicy:
         return FatiguePolicy(
@@ -106,6 +132,7 @@ class SeasonSimOutcome:
     hl_innings_7_9: int
     live_side_sessions: int
     tto3_plus_innings: int
+    extra_innings_played: int
     total_innings: int
 
 
@@ -137,6 +164,7 @@ class StrategySummary:
     hl_ra9_7_9: float
     live_side_sessions_mean: float
     tto3_plus_pct: float
+    extra_innings_mean: float
 
 
 class _FastArmState:
@@ -172,13 +200,11 @@ class _FastArmState:
     def _prune(self, day_ord: int) -> None:
         if len(self.recent_days) > 10:
             cutoff = day_ord - 7
-            keep = 0
+            keep = len(self.recent_days)
             for i, d in enumerate(self.recent_days):
                 if d >= cutoff:
                     keep = i
                     break
-            else:
-                keep = len(self.recent_days)
             if keep > 0:
                 self.recent_days = self.recent_days[keep:]
                 self.recent_pitches = self.recent_pitches[keep:]
@@ -200,7 +226,6 @@ class _FastArmState:
         if n > 0 and days[-1] == day_ord:
             return (False, 0, False, False)
 
-        # Count consecutive calendar days immediately prior.
         consec = 0
         cursor = day_ord - 1
         idx = n - 1
@@ -285,6 +310,18 @@ class _FastArmState:
         )
 
 
+def _poisson_from_u(lam: float, u: float) -> int:
+    """Exact inverse-CDF Poisson draw for small ``lam`` without scalar C-API overhead."""
+    prob = math.exp(-lam)
+    cdf = prob
+    k = 0
+    while u > cdf and k < 15:
+        k += 1
+        prob *= lam / k
+        cdf += prob
+    return k
+
+
 def extract_team_schedule_dates(
     schedule_df: pd.DataFrame,
     team_id: int | None = None,
@@ -310,7 +347,7 @@ def synthetic_mlb_schedule(season: int) -> list[date]:
         out.append(cursor)
         block += 1
         if block == 6:
-            cursor += timedelta(days=2)  # periodic off day
+            cursor += timedelta(days=2)
             block = 0
         else:
             cursor += timedelta(days=1)
@@ -330,30 +367,7 @@ def _il_rate_lookup(il_rates_df: pd.DataFrame | None) -> dict[str, tuple[float, 
     return rates
 
 
-def _policy_for_pitcher(strategy: str, role: str, cfg: SimulationConfig) -> FatiguePolicy:
-    if strategy == "control":
-        if role == ROLE_STARTER:
-            return traditional_starter_policy()
-        return one_inning_reliever_policy()
-    if strategy == "treatment_b" and role == ROLE_CLOSER:
-        return one_inning_reliever_policy()
-    return cfg.outgetter_policy()
-
-
-def _poisson_from_u(lam: float, u: float) -> int:
-    """Exact inverse-CDF Poisson draw for small ``lam`` without scalar C-API overhead."""
-    prob = math.exp(-lam)
-    cdf = prob
-    k = 0
-    while u > cdf and k < 15:
-        k += 1
-        prob *= lam / k
-        cdf += prob
-    return k
-
-
 def _league_il_baseline(il_rates_df: pd.DataFrame | None) -> tuple[float, float]:
-    """Return IP-weighted league-average ``(stints_per_100_ip, mean_stint_days)``."""
     if il_rates_df is None or il_rates_df.empty:
         return (0.42, 32.0)
     total_ip = float(il_rates_df["sample_ip"].sum())
@@ -366,31 +380,438 @@ def _league_il_baseline(il_rates_df: pd.DataFrame | None) -> tuple[float, float]
     return (stints_per_100, mean_days)
 
 
+def _policy_for_pitcher(strategy: str, role: str, cfg: SimulationConfig) -> FatiguePolicy:
+    if strategy == "control":
+        if role == ROLE_STARTER:
+            return traditional_starter_policy()
+        return one_inning_reliever_policy()
+    if strategy == "treatment_b" and role == ROLE_CLOSER:
+        return one_inning_reliever_policy()
+    return cfg.outgetter_policy()
+
+
 def _pythagorean_wins(runs_scored: float, runs_allowed: float, exp: float) -> float:
     rs_e = max(runs_scored, 1.0) ** exp
     ra_e = max(runs_allowed, 1.0) ** exp
     return 162.0 * rs_e / (rs_e + ra_e)
 
 
-def simulate_strategy(
+def _run_one_season(
+    trial: int,
     staff: PitchingStaff,
     schedule_dates: Sequence[date],
+    day_ords: list[int],
+    arms: list[_FastArmState],
+    fips: list[float],
+    ppis: list[float],
+    hands: list[str],
+    il_probs: list[float],
+    il_means: list[float],
+    starters_idx: list[int],
+    closers_idx: list[int],
+    setup_idx: list[int],
+    middle_idx: list[int],
+    outgetters_idx: list[int],
     config: SimulationConfig,
-    il_rates_df: pd.DataFrame | None = None,
-) -> list[SeasonSimOutcome]:
-    """Run ``config.n_seasons`` 162-game Monte Carlo trials for one pitching staff."""
-    rng = np.random.default_rng(config.seed)
-    day_ords = [d.toordinal() for d in schedule_dates]
-    season_end_ord = day_ords[-1]
+    rng: np.random.Generator,
+    capture_trace: bool = False,
+) -> tuple[SeasonSimOutcome, list[dict[str, object]]]:
+    for arm in arms:
+        arm.reset()
     n_pitchers = len(staff.pitchers)
     strategy = staff.strategy
+    n_games = len(day_ords)
+    season_end_ord = day_ords[-1]
 
+    tto0, tto1, tto2, tto3 = config.tto_multipliers
+    same_m = config.platoon_same_hand_mult
+    opp_m = config.platoon_opp_hand_mult
+    use_platoon = config.enable_platoon_matching
+    use_extras = config.enable_extra_innings
+    ghost_factor = config.ghost_runner_run_factor
+    ppi_std = config.inning_pitches_std
+    ra_per_er = config.ra_per_er
+    rep_fip = config.replacement_fip
+    rs_const = config.league_runs_per_game * 162.0
+    runs_per_inn_offense = config.league_runs_per_game / 9.0
+    hs_threshold = config.high_stress_inning_pitches
+    ss_max = config.live_side_session_max_pitches
+    enable_ss = config.enable_live_side_sessions
+    enable_il = config.enable_il_injuries
+
+    offense_grid = rng.poisson(runs_per_inn_offense, size=(n_games, MAX_SIM_INNINGS)).tolist()
+    pitch_z_grid = rng.standard_normal(size=(n_games, MAX_SIM_INNINGS)).tolist()
+    il_u_grid = rng.random(size=(n_games, MAX_SIM_INNINGS)).tolist()
+    ra_u_grid = rng.random(size=(n_games, MAX_SIM_INNINGS)).tolist()
+    pocket_u_grid = rng.random(size=(n_games, MAX_SIM_INNINGS)).tolist()
+
+    rotation_ptr = 0
+    total_ra = 0
+    il_days_lost = 0
+    il_stints = 0
+    aaa_innings = 0
+    hl_ra_7_9 = 0
+    hl_inn_7_9 = 0
+    live_ss_count = 0
+    tto3_inn = 0
+    extra_inns = 0
+    total_inn = 0
+    trace_rows: list[dict[str, object]] = []
+
+    for g_idx, day_ord in enumerate(day_ords):
+        off_row = offense_grid[g_idx]
+        pz_row = pitch_z_grid[g_idx]
+        ilu_row = il_u_grid[g_idx]
+        rau_row = ra_u_grid[g_idx]
+        pkt_row = pocket_u_grid[g_idx]
+
+        healthy_arms = sum(1 for a in arms if day_ord >= a.il_return_day)
+        avail_arms = sum(1 for a in arms if a.availability(day_ord)[0])
+        team_5d_load = sum(a.load_5day(day_ord) for a in arms)
+        daily_aaa = 0
+        daily_ss = 0
+
+        team_score = 0
+        opp_score = 0
+        game_usage: dict[int, list[int]] = {}
+        game_ss_flag: dict[int, bool] = {}
+
+        def _pick_best(
+            candidates: list[int],
+            prefer_fip: bool = False,
+            pocket_hand: str = "R",
+            d: int = day_ord,
+            usage: dict[int, list[int]] = game_usage,
+        ) -> int | None:
+            best_i: int | None = None
+            best_key: tuple[float, float, float] | None = None
+            for i in candidates:
+                if i in usage:
+                    continue
+                ok, max_p, _, is_post_ss = arms[i].availability(d)
+                if not ok or max_p < 12:
+                    continue
+                platoon_bonus = -0.25 if (use_platoon and hands[i] == pocket_hand) else 0.0
+                if prefer_fip:
+                    key = (
+                        fips[i] + platoon_bonus,
+                        float(arms[i].load_5day(d)),
+                        -float(arms[i].days_rest(d)),
+                    )
+                else:
+                    post_bonus = 0.0 if is_post_ss else 1.0
+                    key = (
+                        post_bonus,
+                        float(arms[i].load_5day(d)) - arms[i].days_rest(d) * 5.0,
+                        fips[i] + platoon_bonus,
+                    )
+                if best_key is None or key < best_key:
+                    best_key = key
+                    best_i = i
+            return best_i
+
+        current_idx: int | None = None
+        current_budget = 0
+        current_pitches = 0
+        current_bf = 0
+        current_is_ss_outing = False
+        current_inns = 0
+
+        inn1_hand = "L" if pkt_row[0] < 0.38 else "R"
+        if strategy == "control":
+            if starters_idx:
+                cand = starters_idx[rotation_ptr % len(starters_idx)]
+                rotation_ptr += 1
+                ok, max_p, _, _ = arms[cand].availability(day_ord)
+                if ok:
+                    current_idx = cand
+                    current_budget = min(max_p, 100)
+            if current_idx is None:
+                current_idx = -1
+                current_budget = 85
+        else:
+            pool = outgetters_idx if outgetters_idx else list(range(n_pitchers))
+            picked = _pick_best(pool, prefer_fip=False, pocket_hand=inn1_hand)
+            if picked is not None:
+                _, max_p, _, _ = arms[picked].availability(day_ord)
+                current_idx = picked
+                current_budget = min(max_p, 60)
+            else:
+                current_idx = -1
+                current_budget = 85
+
+        game_extras = 0
+        for inn in range(1, MAX_SIM_INNINGS + 1):
+            if inn > 9:
+                if not use_extras or team_score != opp_score:
+                    break
+                game_extras += 1
+                extra_inns += 1
+
+            is_extra = inn > 9
+            pocket_hand = "L" if pkt_row[inn - 1] < 0.38 else "R"
+            if is_extra:
+                team_score += _poisson_from_u(runs_per_inn_offense * ghost_factor, rau_row[inn - 1])
+            else:
+                team_score += off_row[inn - 1]
+
+            diff = abs(team_score - opp_score)
+            is_hl = is_extra or (inn >= 7 and diff <= 2)
+
+            need_switch = current_inns > 0 and (
+                current_pitches + 12 > current_budget
+                or is_extra
+                or (
+                    strategy == "control"
+                    and current_idx in starters_idx
+                    and inn >= 7
+                    and current_pitches >= 92
+                )
+                or (strategy != "control" and current_is_ss_outing and current_inns >= 1)
+                or (strategy != "control" and current_bf >= 18)
+                or (
+                    strategy == "control"
+                    and current_idx not in starters_idx
+                    and current_idx != -1
+                    and current_inns >= 1
+                    and current_pitches >= 18
+                )
+            )
+            if strategy == "control" and inn == 9 and is_hl and current_idx not in closers_idx:
+                need_switch = True
+            elif (
+                strategy == "control"
+                and inn == 8
+                and is_hl
+                and current_idx in starters_idx
+                and current_pitches >= 82
+            ):
+                need_switch = True
+            elif (
+                strategy == "treatment_b" and inn >= 8 and is_hl and current_idx not in closers_idx
+            ):
+                need_switch = True
+
+            if need_switch:
+                current_idx = None
+                current_pitches = 0
+                current_bf = 0
+                current_inns = 0
+                current_is_ss_outing = False
+
+                if strategy == "control":
+                    if is_hl and inn >= 9:
+                        current_idx = _pick_best(
+                            closers_idx, prefer_fip=True, pocket_hand=pocket_hand
+                        ) or _pick_best(setup_idx, prefer_fip=True, pocket_hand=pocket_hand)
+                    elif is_hl and inn in (7, 8):
+                        current_idx = _pick_best(
+                            setup_idx, prefer_fip=True, pocket_hand=pocket_hand
+                        ) or _pick_best(middle_idx, prefer_fip=True, pocket_hand=pocket_hand)
+                    else:
+                        current_idx = _pick_best(
+                            middle_idx, prefer_fip=False, pocket_hand=pocket_hand
+                        ) or _pick_best(setup_idx, prefer_fip=False, pocket_hand=pocket_hand)
+                    if current_idx is not None:
+                        _, max_p, _, _ = arms[current_idx].availability(day_ord)
+                        current_budget = min(max_p, 32)
+                    else:
+                        current_idx = -1
+                        current_budget = 60
+                elif strategy == "treatment_b" and inn >= 8 and is_hl:
+                    picked = _pick_best(
+                        closers_idx, prefer_fip=True, pocket_hand=pocket_hand
+                    ) or _pick_best(outgetters_idx, prefer_fip=True, pocket_hand=pocket_hand)
+                    if picked is not None:
+                        _, max_p, _, _ = arms[picked].availability(day_ord)
+                        current_idx = picked
+                        current_budget = min(max_p, 32)
+                    else:
+                        current_idx = -1
+                        current_budget = 60
+                else:
+                    pool = outgetters_idx if outgetters_idx else list(range(n_pitchers))
+                    if is_hl:
+                        picked = _pick_best(pool, prefer_fip=True, pocket_hand=pocket_hand)
+                        if picked is not None:
+                            _, max_p, _, _ = arms[picked].availability(day_ord)
+                            current_idx = picked
+                            current_budget = min(max_p, 40)
+                    else:
+                        ss_picked: int | None = None
+                        if enable_ss and inn >= 6:
+                            for i in pool:
+                                if i in game_usage:
+                                    continue
+                                ok, max_p, ss_elig, _ = arms[i].availability(day_ord)
+                                if ok and ss_elig and max_p >= ss_max:
+                                    ss_picked = i
+                                    break
+                        if ss_picked is not None:
+                            current_idx = ss_picked
+                            current_budget = ss_max
+                            current_is_ss_outing = True
+                        else:
+                            picked = _pick_best(pool, prefer_fip=False, pocket_hand=pocket_hand)
+                            if picked is not None:
+                                _, max_p, _, _ = arms[picked].availability(day_ord)
+                                current_idx = picked
+                                current_budget = min(max_p, 60)
+                    if current_idx is None:
+                        current_idx = -1
+                        current_budget = 60
+
+            tto_idx = min(3, current_bf // 9)
+            if tto_idx == 0:
+                tto_mult = tto0
+            elif tto_idx == 1:
+                tto_mult = tto1
+            elif tto_idx == 2:
+                tto_mult = tto2
+            else:
+                tto_mult = tto3
+            if tto_idx >= 2:
+                tto3_inn += 1
+
+            if current_idx == -1:
+                eff_fip = rep_fip
+                base_ppi = 17.0
+                p_hand = "R"
+                aaa_innings += 1
+                daily_aaa += 1
+            else:
+                eff_fip = fips[current_idx]
+                base_ppi = ppis[current_idx]
+                p_hand = hands[current_idx]
+
+            inn_pitches = int(max(8, min(36, round(base_ppi + ppi_std * pz_row[inn - 1]))))
+            if current_is_ss_outing:
+                inn_pitches = min(ss_max, max(15, inn_pitches))
+
+            platoon_mult = 1.0
+            if use_platoon:
+                if p_hand == pocket_hand:
+                    platoon_mult = 0.70 * same_m + 0.30 * opp_m
+                else:
+                    platoon_mult = 0.30 * same_m + 0.70 * opp_m
+
+            fatigue_mult = 1.08 if current_pitches >= 80 else 1.0
+            extra_mult = ghost_factor if is_extra else 1.0
+            lam = max(
+                0.05,
+                (eff_fip * ra_per_er / 9.0) * tto_mult * platoon_mult * fatigue_mult * extra_mult,
+            )
+            ra = _poisson_from_u(lam, rau_row[inn - 1])
+
+            opp_score += ra
+            total_ra += ra
+            total_inn += 1
+            if is_hl:
+                hl_ra_7_9 += ra
+                hl_inn_7_9 += 1
+
+            bf_add = 3 + ra + (1 if inn_pitches >= 14 else 0)
+            current_pitches += inn_pitches
+            current_bf += bf_add
+            current_inns += 1
+
+            if current_idx is not None and current_idx >= 0:
+                if current_idx not in game_usage:
+                    game_usage[current_idx] = [inn_pitches, inn_pitches]
+                    game_ss_flag[current_idx] = current_is_ss_outing
+                else:
+                    game_usage[current_idx][0] += inn_pitches
+                    if inn_pitches > game_usage[current_idx][1]:
+                        game_usage[current_idx][1] = inn_pitches
+                    if inn_pitches >= hs_threshold:
+                        game_ss_flag[current_idx] = False
+
+                if enable_il:
+                    stress = 1.35 if inn_pitches >= hs_threshold else 1.0
+                    if ilu_row[inn - 1] < il_probs[current_idx] * stress:
+                        stint = int(
+                            min(
+                                120,
+                                max(10, round(rng.gamma(2.0, il_means[current_idx] / 2.0))),
+                            )
+                        )
+                        arms[current_idx].il_return_day = day_ord + stint
+                        il_stints += 1
+                        il_days_lost += max(1, min(stint, season_end_ord - day_ord + 1))
+                        current_pitches = current_budget + 100
+
+        for idx, (tot_p, max_p) in game_usage.items():
+            is_ss = game_ss_flag[idx] and tot_p <= ss_max and max_p < hs_threshold
+            if is_ss:
+                live_ss_count += 1
+                daily_ss += 1
+            arms[idx].record(day_ord, tot_p, max_p, is_ss)
+
+        if capture_trace:
+            trace_rows.append(
+                {
+                    "game_num": g_idx + 1,
+                    "game_date": schedule_dates[g_idx].isoformat(),
+                    "season": staff.season,
+                    "strategy": strategy,
+                    "is_talent_neutral": staff.is_talent_neutral,
+                    "healthy_arms": healthy_arms,
+                    "available_arms": avail_arms,
+                    "il_arms": n_pitchers - healthy_arms,
+                    "team_5day_pitch_load": team_5d_load,
+                    "daily_aaa_innings": daily_aaa,
+                    "cumulative_aaa_innings": aaa_innings,
+                    "daily_live_side_sessions": daily_ss,
+                    "cumulative_runs_allowed": total_ra,
+                    "extra_inning_game": int(game_extras > 0),
+                }
+            )
+
+    py_wins = _pythagorean_wins(rs_const, float(total_ra), config.pythag_exponent)
+    outcome = SeasonSimOutcome(
+        trial=trial,
+        season=staff.season,
+        strategy=strategy,
+        is_talent_neutral=staff.is_talent_neutral,
+        total_runs_allowed=total_ra,
+        pythagorean_wins=py_wins,
+        il_days_lost=il_days_lost,
+        il_stints=il_stints,
+        aaa_innings=aaa_innings,
+        hl_runs_allowed_7_9=hl_ra_7_9,
+        hl_innings_7_9=hl_inn_7_9,
+        live_side_sessions=live_ss_count,
+        tto3_plus_innings=tto3_inn,
+        extra_innings_played=extra_inns,
+        total_innings=total_inn,
+    )
+    return outcome, trace_rows
+
+
+def _prepare_staff_arrays(
+    staff: PitchingStaff,
+    config: SimulationConfig,
+    il_rates_df: pd.DataFrame | None,
+) -> tuple[
+    list[_FastArmState],
+    list[float],
+    list[float],
+    list[str],
+    list[float],
+    list[float],
+    list[int],
+    list[int],
+    list[int],
+    list[int],
+    list[int],
+]:
+    n_pitchers = len(staff.pitchers)
     fips = [p.fip for p in staff.pitchers]
     ppis = [p.pitches_per_ip for p in staff.pitchers]
+    hands = [p.pitch_hand if p.pitch_hand in ("L", "R") else "R" for p in staff.pitchers]
     roles = [p.assigned_role for p in staff.pitchers]
     rate_map = _il_rate_lookup(il_rates_df)
     if staff.is_talent_neutral:
-        # Equalize base IL hazard across cohorts to remove >=15 GS survivorship bias.
         lg_stints, lg_days = _league_il_baseline(il_rates_df)
         il_probs = [lg_stints / 100.0] * n_pitchers
         il_means = [lg_days] * n_pitchers
@@ -404,324 +825,57 @@ def simulate_strategy(
     middle_idx = [i for i, r in enumerate(roles) if r == ROLE_MIDDLE]
     outgetters_idx = [i for i, r in enumerate(roles) if r == ROLE_OUTGETTER]
     arms = [
-        _FastArmState(_policy_for_pitcher(strategy, roles[i], config)) for i in range(n_pitchers)
+        _FastArmState(_policy_for_pitcher(staff.strategy, roles[i], config))
+        for i in range(n_pitchers)
     ]
+    return (
+        arms,
+        fips,
+        ppis,
+        hands,
+        il_probs,
+        il_means,
+        starters_idx,
+        closers_idx,
+        setup_idx,
+        middle_idx,
+        outgetters_idx,
+    )
 
-    tto0, tto1, tto2, tto3 = config.tto_multipliers
-    rep_fip = config.replacement_fip
-    ra_per_er = config.ra_per_er
-    rs_const = config.league_runs_per_game * 162.0
-    runs_per_inn_offense = config.league_runs_per_game / 9.0
-    hs_threshold = config.high_stress_inning_pitches
-    ss_max = config.live_side_session_max_pitches
-    enable_ss = config.enable_live_side_sessions
-    enable_il = config.enable_il_injuries
-    n_games = len(day_ords)
 
+def simulate_strategy(
+    staff: PitchingStaff,
+    schedule_dates: Sequence[date],
+    config: SimulationConfig,
+    il_rates_df: pd.DataFrame | None = None,
+) -> list[SeasonSimOutcome]:
+    """Run ``config.n_seasons`` 162-game Monte Carlo trials for one pitching staff."""
+    rng = np.random.default_rng(config.seed)
+    day_ords = [d.toordinal() for d in schedule_dates]
+    prepared = _prepare_staff_arrays(staff, config, il_rates_df)
     outcomes: list[SeasonSimOutcome] = []
-
     for trial in range(config.n_seasons):
-        for arm in arms:
-            arm.reset()
-        offense_grid = rng.poisson(runs_per_inn_offense, size=(n_games, 9)).tolist()
-        pitch_z_grid = rng.standard_normal(size=(n_games, 9)).tolist()
-        il_u_grid = rng.random(size=(n_games, 9)).tolist()
-        ra_u_grid = rng.random(size=(n_games, 9)).tolist()
-        rotation_ptr = 0
-        total_ra = 0
-        il_days_lost = 0
-        il_stints = 0
-        aaa_innings = 0
-        hl_ra_7_9 = 0
-        hl_inn_7_9 = 0
-        live_ss_count = 0
-        tto3_inn = 0
-        total_inn = 0
-
-        for g_idx, day_ord in enumerate(day_ords):
-            off_row = offense_grid[g_idx]
-            pz_row = pitch_z_grid[g_idx]
-            ilu_row = il_u_grid[g_idx]
-            rau_row = ra_u_grid[g_idx]
-            team_score = 0
-            opp_score = 0
-            # Track per-game outings as [total_pitches, max_inn_pitches, is_ss, batters_faced].
-            game_usage: dict[int, list[int]] = {}
-            game_ss_flag: dict[int, bool] = {}
-
-            def _avail(idx: int, d: int = day_ord) -> tuple[bool, int, bool, bool]:
-                return arms[idx].availability(d)
-
-            def _pick_best(
-                candidates: list[int],
-                prefer_fip: bool = False,
-                d: int = day_ord,
-                usage: dict[int, list[int]] = game_usage,
-            ) -> int | None:
-                best_i: int | None = None
-                best_key: tuple[float, float, float] | None = None
-                for i in candidates:
-                    if i in usage:
-                        continue
-                    ok, max_p, _, is_post_ss = _avail(i, d)
-                    if not ok or max_p < 12:
-                        continue
-                    if prefer_fip:
-                        key = (fips[i], float(arms[i].load_5day(d)), -float(arms[i].days_rest(d)))
-                    else:
-                        post_bonus = 0.0 if is_post_ss else 1.0
-                        key = (
-                            post_bonus,
-                            float(arms[i].load_5day(d)) - arms[i].days_rest(d) * 5.0,
-                            fips[i],
-                        )
-                    if best_key is None or key < best_key:
-                        best_key = key
-                        best_i = i
-                return best_i
-
-            current_idx: int | None = None
-            current_budget = 0
-            current_pitches = 0
-            current_bf = 0
-            current_is_ss_outing = False
-            current_inns = 0
-
-            # Opening pitcher selection for inning 1.
-            if strategy == "control":
-                if starters_idx:
-                    cand = starters_idx[rotation_ptr % len(starters_idx)]
-                    rotation_ptr += 1
-                    ok, max_p, _, _ = _avail(cand)
-                    if ok:
-                        current_idx = cand
-                        current_budget = min(max_p, 100)
-                if current_idx is None:
-                    current_idx = -1  # AAA spot starter
-                    current_budget = 85
-            else:
-                pool = outgetters_idx if outgetters_idx else list(range(n_pitchers))
-                picked = _pick_best(pool, prefer_fip=False)
-                if picked is not None:
-                    ok, max_p, ss_elig, _ = _avail(picked)
-                    current_idx = picked
-                    current_budget = min(max_p, 60)
-                    current_is_ss_outing = False
-                    # When opening pitcher is absent (rare), fallback AAA.
-                else:
-                    current_idx = -1
-                    current_budget = 85
-
-            for inn in range(1, 10):
-                team_score += off_row[inn - 1]
-                diff = abs(team_score - opp_score)
-                is_hl = inn >= 7 and diff <= 2
-
-                # Determine whether to switch pitcher before this inning.
-                need_switch = current_inns > 0 and (
-                    current_pitches + 12 > current_budget
-                    or (
-                        strategy == "control"
-                        and current_idx in starters_idx
-                        and inn >= 7
-                        and current_pitches >= 92
-                    )
-                    or (strategy != "control" and current_is_ss_outing and current_inns >= 1)
-                    or (strategy != "control" and current_bf >= 18)  # cap out-getters at 2 TTO
-                    or (
-                        strategy == "control"
-                        and current_idx not in starters_idx
-                        and current_idx != -1
-                        and current_inns >= 1
-                        and current_pitches >= 18
-                    )
-                )
-                if strategy == "control" and inn == 9 and is_hl and current_idx not in closers_idx:
-                    need_switch = True
-                elif (
-                    strategy == "control"
-                    and inn == 8
-                    and is_hl
-                    and current_idx in starters_idx
-                    and current_pitches >= 82
-                ):
-                    need_switch = True
-                elif (
-                    strategy == "treatment_b"
-                    and inn >= 8
-                    and is_hl
-                    and current_idx not in closers_idx
-                ):
-                    need_switch = True
-
-                if need_switch:
-                    current_idx = None
-                    current_pitches = 0
-                    current_bf = 0
-                    current_inns = 0
-                    current_is_ss_outing = False
-
-                    if strategy == "control":
-                        if is_hl and inn == 9:
-                            current_idx = _pick_best(closers_idx, prefer_fip=True) or _pick_best(
-                                setup_idx, prefer_fip=True
-                            )
-                        elif is_hl and inn in (7, 8):
-                            current_idx = _pick_best(setup_idx, prefer_fip=True) or _pick_best(
-                                middle_idx, prefer_fip=True
-                            )
-                        else:
-                            current_idx = _pick_best(middle_idx, prefer_fip=False) or _pick_best(
-                                setup_idx, prefer_fip=False
-                            )
-                        if current_idx is not None:
-                            _, max_p, _, _ = _avail(current_idx)
-                            current_budget = min(max_p, 32)
-                        else:
-                            current_idx = -1
-                            current_budget = 60
-                    elif strategy == "treatment_b" and inn >= 8 and is_hl:
-                        picked = _pick_best(closers_idx, prefer_fip=True) or _pick_best(
-                            outgetters_idx, prefer_fip=True
-                        )
-                        if picked is not None:
-                            _, max_p, _, _ = _avail(picked)
-                            current_idx = picked
-                            current_budget = min(max_p, 32)
-                        else:
-                            current_idx = -1
-                            current_budget = 60
-                    else:
-                        pool = outgetters_idx if outgetters_idx else list(range(n_pitchers))
-                        if is_hl:
-                            picked = _pick_best(pool, prefer_fip=True)
-                            if picked is not None:
-                                _, max_p, _, _ = _avail(picked)
-                                current_idx = picked
-                                current_budget = min(max_p, 40)
-                        else:
-                            # Proactively look for a rested live side-session opportunity.
-                            ss_picked: int | None = None
-                            if enable_ss and inn >= 6:
-                                for i in pool:
-                                    if i in game_usage:
-                                        continue
-                                    ok, max_p, ss_elig, _ = _avail(i)
-                                    if ok and ss_elig and max_p >= ss_max:
-                                        ss_picked = i
-                                        break
-                            if ss_picked is not None:
-                                current_idx = ss_picked
-                                current_budget = ss_max
-                                current_is_ss_outing = True
-                            else:
-                                picked = _pick_best(pool, prefer_fip=False)
-                                if picked is not None:
-                                    _, max_p, _, _ = _avail(picked)
-                                    current_idx = picked
-                                    current_budget = min(max_p, 60)
-                        if current_idx is None:
-                            current_idx = -1
-                            current_budget = 60
-
-                # Determine TTO bucket from batters faced so far.
-                tto_idx = min(3, current_bf // 9)
-                if tto_idx == 0:
-                    tto_mult = tto0
-                elif tto_idx == 1:
-                    tto_mult = tto1
-                elif tto_idx == 2:
-                    tto_mult = tto2
-                else:
-                    tto_mult = tto3
-                if tto_idx >= 2:
-                    tto3_inn += 1
-
-                if current_idx == -1:
-                    eff_fip = rep_fip
-                    base_ppi = 17.0
-                    aaa_innings += 1
-                else:
-                    eff_fip = fips[current_idx]
-                    base_ppi = ppis[current_idx]
-
-                # Draw inning pitch count and enforce realistic live side-session cap.
-                inn_pitches = int(max(8, min(36, round(base_ppi + 3.6 * pz_row[inn - 1]))))
-                if current_is_ss_outing:
-                    inn_pitches = min(ss_max, max(15, inn_pitches))
-
-                # Include unearned-run factor (RA/ER) and light intra-outing fatigue penalty.
-                fatigue_mult = 1.08 if current_pitches >= 80 else 1.0
-                lam = max(0.05, (eff_fip * ra_per_er / 9.0) * tto_mult * fatigue_mult)
-                ra = _poisson_from_u(lam, rau_row[inn - 1])
-
-                opp_score += ra
-                total_ra += ra
-                total_inn += 1
-                if is_hl:
-                    hl_ra_7_9 += ra
-                    hl_inn_7_9 += 1
-
-                bf_add = 3 + ra + (1 if inn_pitches >= 14 else 0)
-                current_pitches += inn_pitches
-                current_bf += bf_add
-                current_inns += 1
-
-                if current_idx is not None and current_idx >= 0:
-                    if current_idx not in game_usage:
-                        game_usage[current_idx] = [inn_pitches, inn_pitches]
-                        game_ss_flag[current_idx] = current_is_ss_outing
-                    else:
-                        game_usage[current_idx][0] += inn_pitches
-                        if inn_pitches > game_usage[current_idx][1]:
-                            game_usage[current_idx][1] = inn_pitches
-                        if inn_pitches >= hs_threshold:
-                            game_ss_flag[current_idx] = False
-
-                    # Empirical IL draw per inning pitched with stress surcharge.
-                    if enable_il:
-                        stress = 1.35 if inn_pitches >= hs_threshold else 1.0
-                        if ilu_row[inn - 1] < il_probs[current_idx] * stress:
-                            stint = int(
-                                min(
-                                    120,
-                                    max(10, round(rng.gamma(2.0, il_means[current_idx] / 2.0))),
-                                )
-                            )
-                            arms[current_idx].il_return_day = day_ord + stint
-                            il_stints += 1
-                            il_days_lost += max(1, min(stint, season_end_ord - day_ord + 1))
-                            # Pitcher exits immediately after injury.
-                            current_pitches = current_budget + 100
-
-            # Commit end-of-game pitcher fatigue records.
-            for idx, (tot_p, max_p) in game_usage.items():
-                is_ss = game_ss_flag[idx] and tot_p <= ss_max and max_p < hs_threshold
-                if is_ss:
-                    live_ss_count += 1
-                arms[idx].record(day_ord, tot_p, max_p, is_ss)
-
-        py_wins = _pythagorean_wins(rs_const, float(total_ra), config.pythag_exponent)
-        outcomes.append(
-            SeasonSimOutcome(
-                trial=trial,
-                season=staff.season,
-                strategy=strategy,
-                is_talent_neutral=staff.is_talent_neutral,
-                total_runs_allowed=total_ra,
-                pythagorean_wins=py_wins,
-                il_days_lost=il_days_lost,
-                il_stints=il_stints,
-                aaa_innings=aaa_innings,
-                hl_runs_allowed_7_9=hl_ra_7_9,
-                hl_innings_7_9=hl_inn_7_9,
-                live_side_sessions=live_ss_count,
-                tto3_plus_innings=tto3_inn,
-                total_innings=total_inn,
-            )
+        out, _ = _run_one_season(
+            trial, staff, schedule_dates, day_ords, *prepared, config, rng, capture_trace=False
         )
-
+        outcomes.append(out)
     return outcomes
+
+
+def simulate_daily_trace(
+    staff: PitchingStaff,
+    schedule_dates: Sequence[date],
+    config: SimulationConfig,
+    il_rates_df: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """Simulate one deterministic 162-game trace of roster availability and stress."""
+    rng = np.random.default_rng(config.seed)
+    day_ords = [d.toordinal() for d in schedule_dates]
+    prepared = _prepare_staff_arrays(staff, config, il_rates_df)
+    _, trace_rows = _run_one_season(
+        0, staff, schedule_dates, day_ords, *prepared, config, rng, capture_trace=True
+    )
+    return pd.DataFrame(trace_rows)
 
 
 def summarize_outcomes(
@@ -737,6 +891,7 @@ def summarize_outcomes(
     il_stints = np.array([o.il_stints for o in outcomes], dtype=float)
     aaa = np.array([o.aaa_innings for o in outcomes], dtype=float)
     ss = np.array([o.live_side_sessions for o in outcomes], dtype=float)
+    extras = np.array([o.extra_innings_played for o in outcomes], dtype=float)
     hl_ra = sum(o.hl_runs_allowed_7_9 for o in outcomes)
     hl_inn = sum(o.hl_innings_7_9 for o in outcomes)
     tto3 = sum(o.tto3_plus_innings for o in outcomes)
@@ -766,6 +921,7 @@ def summarize_outcomes(
         hl_ra9_7_9=float(hl_ra * 9.0 / hl_inn) if hl_inn > 0 else 0.0,
         live_side_sessions_mean=float(ss.mean()),
         tto3_plus_pct=float(tto3 * 100.0 / tot_inn) if tot_inn > 0 else 0.0,
+        extra_innings_mean=float(extras.mean()),
     )
 
 
@@ -779,8 +935,7 @@ def simulate_suite(
     all_outcomes: list[SeasonSimOutcome] = []
     summaries: list[StrategySummary] = []
     for idx, staff in enumerate((suite.control, suite.treatment_a, suite.treatment_b)):
-        # Offset seed deterministically per strategy for reproducible comparisons.
-        strat_cfg = SimulationConfig(**{**config.__dict__, "seed": config.seed + idx * 10_000})
+        strat_cfg = replace(config, seed=config.seed + idx * 10_000)
         outs = simulate_strategy(staff, schedule_dates, strat_cfg, il_rates_df=il_rates_df)
         all_outcomes.extend(outs)
         summaries.append(summarize_outcomes(staff, outs))
@@ -820,10 +975,12 @@ def load_season_inputs(
     season: int,
     processed_dir: Path = Path("data/processed"),
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Load cached schedule, enriched pitchers, and empirical IL rates for a season."""
+    """Load cached schedule, enriched pitchers, and preferred IL rates for a season."""
     sched = pd.read_parquet(processed_dir / f"schedules_{season}.parquet")
     enriched = pd.read_parquet(processed_dir / f"pitcher_enriched_{season}.parquet")
-    il_rates = pd.read_parquet(processed_dir / f"il_rates_{season}.parquet")
+    lagged_path = processed_dir / f"il_rates_lagged_{season}.parquet"
+    il_path = lagged_path if lagged_path.is_file() else processed_dir / f"il_rates_{season}.parquet"
+    il_rates = pd.read_parquet(il_path)
     return sched, enriched, il_rates
 
 

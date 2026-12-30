@@ -275,11 +275,12 @@ def test_build_season_cache_dedupes_writes_parquet_and_reuses_raw_cache(tmp_path
 
     # Verify Parquet outputs are queryable offline via DuckDB.
     con = duckdb.connect()
-    sched_count = con.execute(
+    sched_row = con.execute(
         "SELECT COUNT(*) FROM read_parquet(?)",
         [str(processed_dir / "schedules_2025.parquet")],
-    ).fetchone()[0]
-    assert sched_count == 1
+    ).fetchone()
+    assert sched_row is not None
+    assert sched_row[0] == 1
 
     log_rows = con.execute(
         "SELECT player_id, outs, pitches FROM read_parquet(?) ORDER BY player_id",

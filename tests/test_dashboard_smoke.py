@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+from types import ModuleType
 
 import pandas as pd
 
 DASHBOARD_PATH = Path(__file__).resolve().parents[1] / "app" / "dashboard.py"
 
 
-def _load_dashboard_module():
+def _load_dashboard_module() -> ModuleType:
     spec = importlib.util.spec_from_file_location("outgetter_dashboard", DASHBOARD_PATH)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -18,7 +19,7 @@ def _load_dashboard_module():
     return module
 
 
-def test_dashboard_comparison_table_and_plotly_figures() -> None:
+def test_dashboard_tables_memo_and_plotly_figures() -> None:
     dash = _load_dashboard_module()
     summary_df = pd.DataFrame(
         [
@@ -37,7 +38,8 @@ def test_dashboard_comparison_table_and_plotly_figures() -> None:
                 "aaa_innings_mean": 120.0,
                 "hl_ra9_7_9": 3.90,
                 "live_side_sessions_mean": 0.0,
-                "tto3_plus_pct": 22.0,
+                "tto3_plus_pct": 11.0,
+                "extra_innings_mean": 14.0,
             },
             {
                 "season": 2025,
@@ -53,15 +55,15 @@ def test_dashboard_comparison_table_and_plotly_figures() -> None:
                 "il_days_mean": 165.0,
                 "aaa_innings_mean": 85.0,
                 "hl_ra9_7_9": 3.70,
-                "live_side_sessions_mean": 48.0,
-                "tto3_plus_pct": 4.5,
+                "live_side_sessions_mean": 20.0,
+                "tto3_plus_pct": 0.0,
+                "extra_innings_mean": 13.5,
             },
         ]
     )
     table = dash.build_comparison_table(summary_df)
     assert len(table) == 2
-    assert "Pythag Wins" in table.columns
-    assert "Live Side-Sessions" in table.columns
+    assert "Extra Innings" in table.columns
 
     outcomes_df = pd.DataFrame(
         [
@@ -71,7 +73,41 @@ def test_dashboard_comparison_table_and_plotly_figures() -> None:
             {"strategy": "treatment_a", "pythagorean_wins": 86.0},
         ]
     )
+    trace_df = pd.DataFrame(
+        [
+            {"game_num": 1, "strategy": "control", "cumulative_aaa_innings": 0},
+            {"game_num": 2, "strategy": "control", "cumulative_aaa_innings": 3},
+            {"game_num": 1, "strategy": "treatment_a", "cumulative_aaa_innings": 0},
+            {"game_num": 2, "strategy": "treatment_a", "cumulative_aaa_innings": 1},
+        ]
+    )
+    sens_df = pd.DataFrame(
+        [
+            {
+                "grid_name": "budget_vs_tto",
+                "param_x": 75.0,
+                "param_y": 1.00,
+                "win_delta_a_vs_control": 0.5,
+            },
+            {
+                "grid_name": "budget_vs_tto",
+                "param_x": 85.0,
+                "param_y": 1.11,
+                "win_delta_a_vs_control": 3.1,
+            },
+        ]
+    )
     fig_dist = dash.make_win_distribution_figure(outcomes_df, "Test Dist")
     fig_trend = dash.make_season_trend_figure(summary_df)
+    fig_trace = dash.make_daily_trace_figure(trace_df)
+    fig_heat = dash.make_sensitivity_heatmap(
+        sens_df, "budget_vs_tto", "Test Heat", "Budget", "TTO3+"
+    )
     assert len(fig_dist.data) == 2
     assert len(fig_trend.data) == 2
+    assert len(fig_trace.data) == 2
+    assert len(fig_heat.data) == 1
+
+    memo = dash.build_executive_memo(table, "2025", "Talent-Neutral Counterfactual", sens_df)
+    assert "outgetter Front-Office Memo" in memo
+    assert "Falsification Sweep Summary" in memo
