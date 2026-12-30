@@ -1,5 +1,13 @@
 """Pitching-staff simulation components."""
 
+from outgetter.sim.engine import (
+    SeasonSimOutcome,
+    SimulationConfig,
+    StrategySummary,
+    simulate_strategy,
+    simulate_suite,
+    summarize_outcomes,
+)
 from outgetter.sim.fatigue import (
     AvailabilityDecision,
     FatiguePolicy,
@@ -15,7 +23,13 @@ __all__ = [
     "FatiguePolicy",
     "OutingRecord",
     "PitcherFatigueState",
+    "SeasonSimOutcome",
+    "SimulationConfig",
+    "StrategySummary",
     "one_inning_reliever_policy",
     "outgetter_pool_policy",
+    "simulate_strategy",
+    "simulate_suite",
+    "summarize_outcomes",
     "traditional_starter_policy",
 ]

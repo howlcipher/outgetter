@@ -28,6 +28,7 @@ dev = [
 
 [project.scripts]
 outgetter-fetch = "outgetter.data.mlb_api:main"
+outgetter-sim = "outgetter.sim.run_baselines:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
