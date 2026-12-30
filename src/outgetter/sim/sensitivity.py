@@ -24,10 +24,7 @@ def _sweep_pair(
     cfg: SimulationConfig,
 ) -> dict[str, float]:
     ctrl_outs = simulate_strategy(tn_suite.control, schedule_dates, cfg, il_rates_df=il_rates_df)
-    ta_cfg = replace(cfg, seed=cfg.seed + 10_000)
-    ta_outs = simulate_strategy(
-        tn_suite.treatment_a, schedule_dates, ta_cfg, il_rates_df=il_rates_df
-    )
+    ta_outs = simulate_strategy(tn_suite.treatment_a, schedule_dates, cfg, il_rates_df=il_rates_df)
     ctrl_sum = summarize_outcomes(tn_suite.control, ctrl_outs)
     ta_sum = summarize_outcomes(tn_suite.treatment_a, ta_outs)
     return {

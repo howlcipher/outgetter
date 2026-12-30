@@ -72,7 +72,8 @@ class SimulationConfig:
     platoon_opp_hand_mult: float = 1.04
     enable_platoon_matching: bool = True
     enable_extra_innings: bool = True
-    ghost_runner_run_factor: float = 1.45
+    ghost_runner_run_factor: float = 2.15
+    run_dispersion_vm: float = 2.25
     inning_pitches_std: float = 3.6
     league_runs_per_game: float = 4.45
     ra_per_er: float = 1.09
@@ -134,6 +135,24 @@ class SeasonSimOutcome:
     tto3_plus_innings: int
     extra_innings_played: int
     total_innings: int
+
+
+@dataclass(frozen=True)
+class PairedComparison:
+    """Common-Random-Numbers (CRN) paired difference between two strategies."""
+
+    n_trials: int
+    control_strategy: str
+    treatment_strategy: str
+    win_delta_mean: float
+    win_delta_std: float
+    win_delta_ci95_low: float
+    win_delta_ci95_high: float
+    prob_treatment_wins: float
+    ra_delta_mean: float
+    aaa_ip_delta_mean: float
+    il_days_delta_mean: float
+    tto3_delta_pp: float
 
 
 @dataclass(frozen=True)
@@ -322,6 +341,23 @@ def _poisson_from_u(lam: float, u: float) -> int:
     return k
 
 
+def _inning_runs_from_u(lam: float, vm: float, u: float) -> int:
+    """Exact inverse-CDF Negative Binomial draw matching mean ``lam`` and var/mean ``vm``."""
+    if vm <= 1.0001:
+        return _poisson_from_u(lam, u)
+    p = 1.0 / vm
+    q = 1.0 - p
+    r = lam / (vm - 1.0)
+    prob = p**r
+    cdf = prob
+    k = 0
+    while u > cdf and k < 15:
+        k += 1
+        prob *= (r + k - 1.0) / k * q
+        cdf += prob
+    return k
+
+
 def extract_team_schedule_dates(
     schedule_df: pd.DataFrame,
     team_id: int | None = None,
@@ -429,6 +465,7 @@ def _run_one_season(
     use_platoon = config.enable_platoon_matching
     use_extras = config.enable_extra_innings
     ghost_factor = config.ghost_runner_run_factor
+    run_vm = config.run_dispersion_vm
     ppi_std = config.inning_pitches_std
     ra_per_er = config.ra_per_er
     rep_fip = config.replacement_fip
@@ -439,7 +476,7 @@ def _run_one_season(
     enable_ss = config.enable_live_side_sessions
     enable_il = config.enable_il_injuries
 
-    offense_grid = rng.poisson(runs_per_inn_offense, size=(n_games, MAX_SIM_INNINGS)).tolist()
+    offense_u_grid = rng.random(size=(n_games, MAX_SIM_INNINGS)).tolist()
     pitch_z_grid = rng.standard_normal(size=(n_games, MAX_SIM_INNINGS)).tolist()
     il_u_grid = rng.random(size=(n_games, MAX_SIM_INNINGS)).tolist()
     ra_u_grid = rng.random(size=(n_games, MAX_SIM_INNINGS)).tolist()
@@ -459,7 +496,7 @@ def _run_one_season(
     trace_rows: list[dict[str, object]] = []
 
     for g_idx, day_ord in enumerate(day_ords):
-        off_row = offense_grid[g_idx]
+        off_u_row = offense_u_grid[g_idx]
         pz_row = pitch_z_grid[g_idx]
         ilu_row = il_u_grid[g_idx]
         rau_row = ra_u_grid[g_idx]
@@ -550,10 +587,8 @@ def _run_one_season(
 
             is_extra = inn > 9
             pocket_hand = "L" if pkt_row[inn - 1] < 0.38 else "R"
-            if is_extra:
-                team_score += _poisson_from_u(runs_per_inn_offense * ghost_factor, rau_row[inn - 1])
-            else:
-                team_score += off_row[inn - 1]
+            off_lam = runs_per_inn_offense * (ghost_factor if is_extra else 1.0)
+            team_score += _inning_runs_from_u(off_lam, run_vm, off_u_row[inn - 1])
 
             diff = abs(team_score - opp_score)
             is_hl = is_extra or (inn >= 7 and diff <= 2)
@@ -701,7 +736,7 @@ def _run_one_season(
                 0.05,
                 (eff_fip * ra_per_er / 9.0) * tto_mult * platoon_mult * fatigue_mult * extra_mult,
             )
-            ra = _poisson_from_u(lam, rau_row[inn - 1])
+            ra = _inning_runs_from_u(lam, run_vm, rau_row[inn - 1])
 
             opp_score += ra
             total_ra += ra
@@ -925,18 +960,81 @@ def summarize_outcomes(
     )
 
 
+def compute_paired_comparison(
+    control_outcomes: Sequence[SeasonSimOutcome],
+    treatment_outcomes: Sequence[SeasonSimOutcome],
+) -> PairedComparison:
+    """Compute CRN paired differences matching trials by ``trial`` index."""
+    ctrl_by_trial = {o.trial: o for o in control_outcomes}
+    trt_by_trial = {o.trial: o for o in treatment_outcomes}
+    shared_trials = sorted(set(ctrl_by_trial) & set(trt_by_trial))
+    if not shared_trials:
+        raise ValueError("no overlapping trials between control and treatment outcomes")
+
+    w_c = np.array([ctrl_by_trial[t].pythagorean_wins for t in shared_trials], dtype=float)
+    w_t = np.array([trt_by_trial[t].pythagorean_wins for t in shared_trials], dtype=float)
+    w_diff = w_t - w_c
+    n = len(shared_trials)
+    mean_d = float(w_diff.mean())
+    std_d = float(w_diff.std(ddof=1)) if n > 1 else 0.0
+    se_d = std_d / math.sqrt(n) if n > 1 else 0.0
+
+    ra_diff = np.array(
+        [
+            trt_by_trial[t].total_runs_allowed - ctrl_by_trial[t].total_runs_allowed
+            for t in shared_trials
+        ],
+        dtype=float,
+    )
+    aaa_diff = np.array(
+        [trt_by_trial[t].aaa_innings - ctrl_by_trial[t].aaa_innings for t in shared_trials],
+        dtype=float,
+    )
+    il_diff = np.array(
+        [trt_by_trial[t].il_days_lost - ctrl_by_trial[t].il_days_lost for t in shared_trials],
+        dtype=float,
+    )
+    tto_c = np.array(
+        [
+            ctrl_by_trial[t].tto3_plus_innings * 100.0 / max(ctrl_by_trial[t].total_innings, 1)
+            for t in shared_trials
+        ],
+        dtype=float,
+    )
+    tto_t = np.array(
+        [
+            trt_by_trial[t].tto3_plus_innings * 100.0 / max(trt_by_trial[t].total_innings, 1)
+            for t in shared_trials
+        ],
+        dtype=float,
+    )
+    return PairedComparison(
+        n_trials=n,
+        control_strategy=ctrl_by_trial[shared_trials[0]].strategy,
+        treatment_strategy=trt_by_trial[shared_trials[0]].strategy,
+        win_delta_mean=round(mean_d, 4),
+        win_delta_std=round(std_d, 4),
+        win_delta_ci95_low=round(mean_d - 1.96 * se_d, 4),
+        win_delta_ci95_high=round(mean_d + 1.96 * se_d, 4),
+        prob_treatment_wins=round(float(np.mean(w_t > w_c)), 4),
+        ra_delta_mean=round(float(ra_diff.mean()), 4),
+        aaa_ip_delta_mean=round(float(aaa_diff.mean()), 4),
+        il_days_delta_mean=round(float(il_diff.mean()), 4),
+        tto3_delta_pp=round(float((tto_t - tto_c).mean()), 4),
+    )
+
+
 def simulate_suite(
     suite: StaffSuite,
     schedule_dates: Sequence[date],
     config: SimulationConfig,
     il_rates_df: pd.DataFrame | None = None,
 ) -> tuple[list[SeasonSimOutcome], list[StrategySummary]]:
-    """Simulate Control, Treatment A, and Treatment B with paired RNG streams."""
+    """Simulate Control, Treatment A, and Treatment B with Common Random Numbers."""
     all_outcomes: list[SeasonSimOutcome] = []
     summaries: list[StrategySummary] = []
-    for idx, staff in enumerate((suite.control, suite.treatment_a, suite.treatment_b)):
-        strat_cfg = replace(config, seed=config.seed + idx * 10_000)
-        outs = simulate_strategy(staff, schedule_dates, strat_cfg, il_rates_df=il_rates_df)
+    for staff in (suite.control, suite.treatment_a, suite.treatment_b):
+        outs = simulate_strategy(staff, schedule_dates, config, il_rates_df=il_rates_df)
         all_outcomes.extend(outs)
         summaries.append(summarize_outcomes(staff, outs))
     return all_outcomes, summaries

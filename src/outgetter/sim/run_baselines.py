@@ -15,6 +15,7 @@ import json
 import shutil
 import time
 from collections.abc import Sequence
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
@@ -28,6 +29,8 @@ from outgetter.data.statcast_calibration import (
     fetch_and_calibrate_season,
 )
 from outgetter.data.statcast_enrichment import enrich_season_metrics
+from outgetter.journal import JournalEntry, append_journal_entry, configure_logging
+from outgetter.sim.audit import compute_mlb_calibration_audit, run_roster_bootstrap
 from outgetter.sim.engine import (
     SimulationConfig,
     extract_team_schedule_dates,
@@ -78,6 +81,14 @@ def run_season_baseline(
         force_refresh=force_refresh,
         fangraphs_csv=fangraphs_csv,
     )
+    season_start: date | None = None
+    season_end: date | None = None
+    if not sched_df.empty and "game_date" in sched_df.columns:
+        parsed_dates = [date.fromisoformat(str(d)[:10]) for d in sched_df["game_date"].dropna()]
+        if parsed_dates:
+            season_start = min(parsed_dates)
+            season_end = max(parsed_dates)
+
     enriched_df, _rates_same, rates_lagged = enrich_salaries_and_il(
         season=season,
         metrics_df=metrics_df,
@@ -86,6 +97,8 @@ def run_season_baseline(
         salary_csv=salary_csv,
         spotrac_df=spotrac_df,
         prior_metrics_df=prior_metrics_df,
+        season_start=season_start,
+        season_end=season_end,
     )
 
     emp_suite = build_equal_payroll_staffs(
@@ -159,6 +172,8 @@ def export_demo_bundle(
         f"sim_sensitivity_{demo_season}.parquet",
         f"empirical_calibration_{demo_season}.json",
         "salary_coverage_all_seasons.parquet",
+        "calibration_audit_all_seasons.parquet",
+        f"roster_bootstrap_{demo_season}.parquet",
     ):
         src = processed_dir / src_name
         if src.is_file():
@@ -202,10 +217,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--skip-spotrac", action="store_true")
     parser.add_argument("--skip-statcast-calibration", action="store_true")
     parser.add_argument("--sweep-trials", type=int, default=100)
+    parser.add_argument("--bootstrap-rosters", type=int, default=15)
+    parser.add_argument("--bootstrap-trials", type=int, default=40)
+    parser.add_argument("--no-journal", action="store_true")
     parser.add_argument("--export-demo", action="store_true")
     parser.add_argument("--demo-dir", type=Path, default=Path("data/demo"))
     parser.add_argument("--force-refresh", action="store_true")
     args = parser.parse_args(argv)
+    configure_logging()
+    run_t0 = time.perf_counter()
 
     spotrac_df = (
         pd.DataFrame()
@@ -284,6 +304,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.processed_dir / f"sim_daily_trace_{focus_season}.parquet", index=False
     )
 
+    audit_df = compute_mlb_calibration_audit(args.processed_dir, ordered_seasons, all_df)
+    if not audit_df.empty:
+        audit_df.to_parquet(
+            args.processed_dir / "calibration_audit_all_seasons.parquet", index=False
+        )
+
     if args.sweep_trials > 0:
         sweep_df = run_falsification_sweeps(
             tn_suite, dates_f, il_f, trace_cfg, n_seasons=args.sweep_trials
@@ -292,8 +318,58 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.processed_dir / f"sim_sensitivity_{focus_season}.parquet", index=False
         )
 
+    boot_rows = 0
+    if args.bootstrap_rosters > 0 and args.bootstrap_trials > 0:
+        boot_df = run_roster_bootstrap(
+            enr_f,
+            dates_f,
+            il_f,
+            season=focus_season,
+            config=trace_cfg,
+            n_rosters=args.bootstrap_rosters,
+            trials_per_roster=args.bootstrap_trials,
+            seed=args.seed + focus_season,
+        )
+        boot_rows = len(boot_df)
+        boot_df.to_parquet(
+            args.processed_dir / f"roster_bootstrap_{focus_season}.parquet", index=False
+        )
+
     if args.export_demo:
         export_demo_bundle(args.processed_dir, args.demo_dir, demo_season=focus_season)
+
+    elapsed_total = round(time.perf_counter() - run_t0, 2)
+    if not args.no_journal:
+        tn_sub = all_df[all_df["is_talent_neutral"]]
+        ctrl_mean_w = float(tn_sub[tn_sub["strategy"] == "control"]["pythag_wins_mean"].mean())
+        ta_mean_w = float(tn_sub[tn_sub["strategy"] == "treatment_a"]["pythag_wins_mean"].mean())
+        ctrl_ex = float(tn_sub[tn_sub["strategy"] == "control"]["extra_innings_mean"].mean())
+        append_journal_entry(
+            JournalEntry(
+                event_type="baseline_run",
+                actor="outgetter-sim",
+                season=",".join(str(s) for s in ordered_seasons),
+                mode="empirical_and_talent_neutral",
+                data_source="processed",
+                params={
+                    "n_seasons": args.n_seasons,
+                    "seed": args.seed,
+                    "calibration_source": cal.calibration_source,
+                    "sweep_trials": args.sweep_trials,
+                    "bootstrap_rosters": args.bootstrap_rosters,
+                    "bootstrap_trials": args.bootstrap_trials,
+                },
+                metrics={
+                    "tn_control_wins_mean": round(ctrl_mean_w, 2),
+                    "tn_treatment_a_wins_mean": round(ta_mean_w, 2),
+                    "tn_control_extra_innings_mean": round(ctrl_ex, 2),
+                    "audit_rows": len(audit_df),
+                    "bootstrap_rows": boot_rows,
+                },
+                notes="Full baseline suite rebuild via outgetter-sim.",
+                elapsed_seconds=elapsed_total,
+            )
+        )
 
     print(
         json.dumps(
@@ -301,9 +377,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "seasons": ordered_seasons,
                 "focus_season": focus_season,
                 "rows": len(all_df),
+                "audit_rows": len(audit_df),
+                "bootstrap_rows": boot_rows,
                 "calibration_source": cal.calibration_source,
                 "summary_path": str(consolidated),
                 "demo_exported": bool(args.export_demo),
+                "elapsed_seconds": elapsed_total,
             },
             indent=2,
         )

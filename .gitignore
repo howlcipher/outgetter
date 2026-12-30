@@ -1,6 +1,7 @@
-# Data caches (never commit fetched API payloads or Parquet artifacts)
+# Data caches and runtime logs (never commit fetched API payloads or local journals)
 data/raw/
 data/processed/
+logs/
 
 # Python environments and build outputs
 .venv/

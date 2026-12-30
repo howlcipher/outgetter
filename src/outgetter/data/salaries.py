@@ -10,6 +10,7 @@ Objective:
 from __future__ import annotations
 
 import re
+import unicodedata
 from datetime import date
 from pathlib import Path
 
@@ -55,7 +56,19 @@ def parse_salary_usd(value: str | float | int) -> float:
 
 
 def _norm_name(name: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", str(name).lower()).strip()
+    nfkd = unicodedata.normalize("NFKD", str(name))
+    stripped = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+    cleaned = re.sub(r"[^a-z0-9]+", " ", stripped.lower()).strip()
+    return re.sub(r"\b(jr|sr|ii|iii|iv)\b$", "", cleaned).strip()
+
+
+def _is_pitcher_position(position: object) -> bool:
+    if position is None or (isinstance(position, float) and np.isnan(position)):
+        return False
+    text = str(position).strip().upper()
+    if not text:
+        return False
+    return any(tok in ("P", "TWP") or tok.startswith(("SP", "RP", "CL")) for tok in text.split("/"))
 
 
 def load_salary_csv(path: Path) -> pd.DataFrame:
@@ -91,8 +104,23 @@ def expand_spotrac_contracts(contracts_df: pd.DataFrame, players_df: pd.DataFram
                 "position",
             ]
         )
+    filtered_players = players_df
+    if "position" in players_df.columns:
+        filtered_players = players_df[players_df["position"].map(_is_pitcher_position)]
+    if filtered_players.empty:
+        return pd.DataFrame(
+            columns=[
+                "season",
+                "name_key",
+                "salary_usd",
+                "fangraphs_id",
+                "contract_type",
+                "service_time",
+                "position",
+            ]
+        )
     merged = contracts_df.merge(
-        players_df[["player_id", "fangraphs_id", "first_name", "last_name", "position"]],
+        filtered_players[["player_id", "fangraphs_id", "first_name", "last_name", "position"]],
         on="player_id",
         how="inner",
     )
@@ -257,8 +285,11 @@ def _reconstruct_stints(
     il_df: pd.DataFrame,
     pitcher_ids: set[int],
     season: int,
+    season_start: date | None = None,
+    season_end: date | None = None,
 ) -> tuple[dict[int, int], dict[int, int]]:
-    season_end = date(season, 9, 30)
+    reg_start = season_start if season_start is not None else date(season, 3, 27)
+    reg_end = season_end if season_end is not None else date(season, 9, 30)
     per_pitcher_days: dict[int, int] = {}
     per_pitcher_stints: dict[int, int] = {}
     if il_df.empty:
@@ -281,15 +312,19 @@ def _reconstruct_stints(
             action = str(tx.get("il_action", "other"))
             if action in ("placed", "transferred"):
                 if stint_start is None:
-                    stint_start = eff_date
+                    stint_start = max(eff_date, reg_start)
                     stints_count += 1
             elif action == "activated" and stint_start is not None:
-                end_d = min(eff_date, season_end)
-                if end_d >= stint_start:
-                    days_total += max(1, (end_d - stint_start).days)
+                if eff_date >= reg_start:
+                    end_d = min(eff_date, reg_end)
+                    if end_d >= stint_start:
+                        days_total += max(1, (end_d - stint_start).days)
+                else:
+                    # Activated before Opening Day: zero regular-season days missed.
+                    stints_count = max(0, stints_count - 1)
                 stint_start = None
-        if stint_start is not None and stint_start <= season_end:
-            days_total += max(1, (season_end - stint_start).days)
+        if stint_start is not None and stint_start <= reg_end:
+            days_total += max(1, (reg_end - stint_start).days)
         per_pitcher_days[int(pid)] = days_total
         per_pitcher_stints[int(pid)] = stints_count
     return per_pitcher_days, per_pitcher_stints
@@ -326,6 +361,8 @@ def compute_empirical_il_rates(
     il_df: pd.DataFrame,
     metrics_df: pd.DataFrame,
     season: int,
+    season_start: date | None = None,
+    season_end: date | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Reconstruct non-overlapping pitcher IL stints and same-season cohort IL rates."""
     out = metrics_df.copy()
@@ -338,7 +375,9 @@ def compute_empirical_il_rates(
         ]
 
     pitcher_ids = {int(pid) for pid in out["player_id"]}
-    days_map, stints_map = _reconstruct_stints(il_df, pitcher_ids, season)
+    days_map, stints_map = _reconstruct_stints(
+        il_df, pitcher_ids, season, season_start=season_start, season_end=season_end
+    )
     out["il_days"] = [days_map.get(int(pid), 0) for pid in out["player_id"]]
     out["il_stints"] = [stints_map.get(int(pid), 0) for pid in out["player_id"]]
     rates = _aggregate_il_rates(out, "cohort", season, rate_method="same_season")
@@ -350,9 +389,13 @@ def compute_lagged_il_rates(
     metrics_df: pd.DataFrame,
     prior_metrics_df: pd.DataFrame | None,
     season: int,
+    season_start: date | None = None,
+    season_end: date | None = None,
 ) -> pd.DataFrame:
     """Compute IL rates grouped by prior-season (t-1) cohort to curb survivorship bias."""
-    out, same_rates = compute_empirical_il_rates(il_df, metrics_df, season)
+    out, same_rates = compute_empirical_il_rates(
+        il_df, metrics_df, season, season_start=season_start, season_end=season_end
+    )
     if prior_metrics_df is None or prior_metrics_df.empty:
         return same_rates
 
@@ -378,11 +421,22 @@ def enrich_salaries_and_il(
     salary_csv: Path | None = None,
     spotrac_df: pd.DataFrame | None = None,
     prior_metrics_df: pd.DataFrame | None = None,
+    season_start: date | None = None,
+    season_end: date | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Attach salaries, compute same-season & t-1 lagged IL rates, and save Parquet files."""
     with_sal = attach_salaries(metrics_df, season, salary_csv=salary_csv, spotrac_df=spotrac_df)
-    enriched, rates_same = compute_empirical_il_rates(il_df, with_sal, season)
-    rates_lagged = compute_lagged_il_rates(il_df, with_sal, prior_metrics_df, season)
+    enriched, rates_same = compute_empirical_il_rates(
+        il_df, with_sal, season, season_start=season_start, season_end=season_end
+    )
+    rates_lagged = compute_lagged_il_rates(
+        il_df,
+        with_sal,
+        prior_metrics_df,
+        season,
+        season_start=season_start,
+        season_end=season_end,
+    )
     processed_dir.mkdir(parents=True, exist_ok=True)
     enriched.to_parquet(processed_dir / f"pitcher_enriched_{season}.parquet", index=False)
     rates_same.to_parquet(processed_dir / f"il_rates_{season}.parquet", index=False)

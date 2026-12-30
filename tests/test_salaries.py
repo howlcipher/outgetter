@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
 from outgetter.data.salaries import (
+    _is_pitcher_position,
+    _norm_name,
     attach_salaries,
     compute_empirical_il_rates,
     compute_lagged_il_rates,
@@ -189,3 +192,134 @@ def test_compute_empirical_and_lagged_il_rates_fix_april_starter_bias() -> None:
     assert sp["rate_method"] == "prior_season_lagged"
     assert sp["total_il_days"] == 30
     assert sp["total_il_stints"] == 1
+
+
+def test_norm_name_pitcher_filter_and_regular_season_il_clamping() -> None:
+    assert _norm_name("Cristopher Sánchez") == "cristopher sanchez"
+    assert _norm_name("Lance McCullers Jr.") == "lance mccullers"
+    assert _norm_name("Daniel Lynch IV") == "daniel lynch"
+
+    assert _is_pitcher_position("SP/SP2") is True
+    assert _is_pitcher_position("RP") is True
+    assert _is_pitcher_position("C") is False
+    assert _is_pitcher_position("SS") is False
+    assert _is_pitcher_position("OF") is False
+
+    contracts = pd.DataFrame(
+        [
+            {
+                "contract_id": "WS_RP",
+                "player_id": "ws_rp",
+                "year": 2025,
+                "duration": 1,
+                "value": 5.0,
+                "type": "fa",
+            },
+            {
+                "contract_id": "WS_C",
+                "player_id": "ws_c",
+                "year": 2025,
+                "duration": 1,
+                "value": 14.0,
+                "type": "ext",
+            },
+            {
+                "contract_id": "YD_SP",
+                "player_id": "yd_sp",
+                "year": 2025,
+                "duration": 1,
+                "value": 18.0,
+                "type": "fa",
+            },
+        ]
+    )
+    players = pd.DataFrame(
+        [
+            {
+                "player_id": "ws_rp",
+                "fangraphs_id": "1",
+                "first_name": "Will",
+                "last_name": "Smith",
+                "position": "RP",
+            },
+            {
+                "player_id": "ws_c",
+                "fangraphs_id": "2",
+                "first_name": "Will",
+                "last_name": "Smith",
+                "position": "C",
+            },
+            {
+                "player_id": "yd_sp",
+                "fangraphs_id": "3",
+                "first_name": "Yu",
+                "last_name": "Darvish",
+                "position": "SP/SP2",
+            },
+        ]
+    )
+    exp = expand_spotrac_contracts(contracts, players)
+    ws = exp[exp["name_key"] == "will smith"]
+    assert len(ws) == 1
+    assert float(ws["salary_usd"].iloc[0]) == pytest.approx(5_000_000.0)
+    assert "yu darvish" in set(exp["name_key"])
+
+    # Pre-Opening-Day placement clamps to season_start; pre-Opening-Day activation is dropped.
+    metrics = pd.DataFrame(
+        [
+            {
+                "player_id": 1,
+                "total_ip": 50.0,
+                "ip_per_app": 5.0,
+                "games_started": 10,
+                "relief_appearances": 0,
+            },
+            {
+                "player_id": 2,
+                "total_ip": 120.0,
+                "ip_per_app": 5.5,
+                "games_started": 22,
+                "relief_appearances": 0,
+            },
+        ]
+    )
+    il_df = pd.DataFrame(
+        [
+            {
+                "transaction_id": 1,
+                "player_id": 1,
+                "effective_date": "2025-02-20",
+                "il_action": "placed",
+            },
+            {
+                "transaction_id": 2,
+                "player_id": 1,
+                "effective_date": "2025-04-10",
+                "il_action": "activated",
+            },
+            {
+                "transaction_id": 3,
+                "player_id": 2,
+                "effective_date": "2025-02-15",
+                "il_action": "placed",
+            },
+            {
+                "transaction_id": 4,
+                "player_id": 2,
+                "effective_date": "2025-03-10",
+                "il_action": "activated",
+            },
+        ]
+    )
+    enriched, _ = compute_empirical_il_rates(
+        il_df,
+        metrics,
+        2025,
+        season_start=date(2025, 3, 27),
+        season_end=date(2025, 9, 28),
+    )
+    by_id = enriched.set_index("player_id")
+    assert int(by_id.loc[1, "il_days"]) == 14
+    assert int(by_id.loc[1, "il_stints"]) == 1
+    assert int(by_id.loc[2, "il_days"]) == 0
+    assert int(by_id.loc[2, "il_stints"]) == 0

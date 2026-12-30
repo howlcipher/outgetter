@@ -111,3 +111,27 @@ def test_dashboard_tables_memo_and_plotly_figures() -> None:
     memo = dash.build_executive_memo(table, "2025", "Talent-Neutral Counterfactual", sens_df)
     assert "outgetter Front-Office Memo" in memo
     assert "Falsification Sweep Summary" in memo
+
+    takeaway_pos = dash.build_plain_english_takeaway(
+        table,
+        "Talent-Neutral Counterfactual",
+        "2025",
+        {
+            "treatment_a_vs_control": {
+                "n_trials": 100,
+                "prob_treatment_wins": 0.72,
+                "win_delta_ci95_low": 1.8,
+                "win_delta_ci95_high": 3.2,
+            }
+        },
+    )
+    assert "+2.50 wins" in takeaway_pos
+    assert "72.0%" in takeaway_pos
+
+    from outgetter.glossary import CHART_EXPLAINERS, COLUMN_TOOLTIPS, GLOSSARY, WIDGET_TOOLTIPS
+
+    for col in table.columns:
+        assert str(col) in COLUMN_TOOLTIPS
+    assert len(GLOSSARY) >= 12
+    assert len(WIDGET_TOOLTIPS) >= 12
+    assert len(CHART_EXPLAINERS) >= 5

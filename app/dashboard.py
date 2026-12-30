@@ -2,12 +2,16 @@
 
 Runs completely offline against cached Parquet artifacts in ``data/processed/``
 and automatically falls back to the compact committed ``data/demo/`` snapshot
-so fresh clones and Streamlit Community Cloud launch immediately.
+so fresh clones and Streamlit Community Cloud launch immediately. Includes
+plain-English explainers, widget/column tooltips, a Baseball Glossary, MLB
+realism audit tables, multi-roster bootstrap checks, and AI-ready JSON exports.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import pandas as pd
@@ -15,15 +19,24 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+from outgetter.ai_interface import build_summary_brief
 from outgetter.cohorts import (
     build_equal_payroll_staffs,
     build_talent_neutral_suite,
     estimate_league_median_pitching_payroll,
 )
 from outgetter.data.statcast_calibration import load_calibration
+from outgetter.glossary import (
+    CHART_EXPLAINERS,
+    COLUMN_TOOLTIPS,
+    GLOSSARY,
+    WIDGET_TOOLTIPS,
+)
+from outgetter.journal import read_journal_entries
 from outgetter.sim.engine import (
     DEFAULT_TTO_MULTIPLIERS,
     SimulationConfig,
+    compute_paired_comparison,
     extract_team_schedule_dates,
     load_season_inputs,
     outcomes_dataframe,
@@ -97,6 +110,73 @@ def build_comparison_table(summary_df: pd.DataFrame) -> pd.DataFrame:
         "extra_inns": "Extra Innings",
     }
     return grouped[list(cols.keys())].rename(columns=cols).round(2)
+
+
+def build_table_column_config(table: pd.DataFrame) -> dict[str, Any]:
+    """Attach plain-English hover tooltips to every table header."""
+    cfg: dict[str, Any] = {}
+    for col in table.columns:
+        tip = COLUMN_TOOLTIPS.get(str(col), "")
+        if col == "Strategy":
+            cfg[col] = st.column_config.TextColumn(col, help=tip)
+        else:
+            cfg[col] = st.column_config.NumberColumn(col, help=tip)
+    return cfg
+
+
+def build_plain_english_takeaway(
+    table: pd.DataFrame,
+    mode_choice: str,
+    season_choice: str,
+    paired_stats: dict[str, dict[str, object]] | None = None,
+) -> str:
+    """Summarize the visible comparison in 2-3 clear sentences for any viewer."""
+    if table.empty:
+        return "No simulation results are available for the selected filter."
+    ctrl = table[table["Strategy"] == label_strategy("control")]
+    ta = table[table["Strategy"] == label_strategy("treatment_a")]
+    if ctrl.empty or ta.empty:
+        return "Select a scope containing both Control and Treatment A to see a direct takeaway."
+
+    w_c = float(ctrl["Pythag Wins"].iloc[0])
+    w_a = float(ta["Pythag Wins"].iloc[0])
+    dw = w_a - w_c
+    aaa_c = float(ctrl["AAA IP"].iloc[0])
+    aaa_a = float(ta["AAA IP"].iloc[0])
+    tto_c = float(ctrl["TTO3+ %"].iloc[0])
+    tto_a = float(ta["TTO3+ %"].iloc[0])
+
+    if dw >= 0:
+        lead = (
+            f"**Bottom line ({season_choice}, {mode_choice}):** The 13-arm Out-Getter pool "
+            f"averages **{dw:+.2f} wins** ahead of the traditional 5-starter + 8-reliever staff "
+            f"at the same payroll ({w_a:.1f} vs. {w_c:.1f} wins)."
+        )
+    else:
+        lead = (
+            f"**Bottom line ({season_choice}, {mode_choice}):** The traditional staff leads by "
+            f"**{abs(dw):.2f} wins** ({w_c:.1f} vs. {w_a:.1f} wins) because real MLB starters "
+            f"bring stronger baseline FIP than existing MLB swingmen — switch to "
+            f"*Talent-Neutral Counterfactual* to isolate pure strategy."
+        )
+
+    mech = (
+        f" The pool trims 3rd-time-through-the-order innings from **{tto_c:.1f}%** to "
+        f"**{tto_a:.1f}%** and shifts emergency Triple-A innings from **{aaa_c:.0f}** to "
+        f"**{aaa_a:.0f} IP**."
+    )
+    pa = paired_stats.get("treatment_a_vs_control") if paired_stats else None
+    if pa:
+        prob_pct = float(pa["prob_treatment_wins"]) * 100.0  # type: ignore[arg-type]
+        lo = float(pa["win_delta_ci95_low"])  # type: ignore[arg-type]
+        hi = float(pa["win_delta_ci95_high"])  # type: ignore[arg-type]
+        ci_text = (
+            f" Across **{pa['n_trials']}** paired trials, Treatment A beats Control in "
+            f"**{prob_pct:.1f}%** of seasons (95% CI: **{lo:+.2f}** to **{hi:+.2f}** wins)."
+        )
+    else:
+        ci_text = ""
+    return lead + mech + ci_text
 
 
 def make_win_distribution_figure(outcomes_df: pd.DataFrame, title: str) -> go.Figure:
@@ -262,6 +342,53 @@ def _parquet_audit_table(data_dir: Path) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def _render_start_here_expander() -> None:
+    with st.expander("New to Baseball Analytics? Start Here", expanded=False):
+        st.markdown(
+            """
+This simulator asks one question: **For the exact same pitching payroll, is it better to use a
+traditional 5-starter rotation + 8 relievers, or 13 flexible multi-inning pitchers?**
+
+- **Control (5 SP + 8 RP):** Classic MLB setup. Five starters throw 5-6 innings every 5th day;
+  eight specialists cover 1 inning at a time.
+- **Treatment A (13 Out-Getters):** Every pitcher can work 1-4 innings on a rolling 5-day pitch
+  budget. Rested arms also throw **short 15-22 pitch live game outings ("live side-sessions")**
+  in place of unpaid practice bullpen throws.
+- **Treatment B (Hybrid):** 11 flexible Out-Getters plus 2 dedicated late-inning closers.
+- **Talent-Neutral vs. Empirical:** In real MLB, elite arms become starters and weaker arms
+  become swingmen. *Talent-Neutral* gives all three staffs the same skill and base injury risk
+  to test pure strategy; *Empirical* uses real MLB players' actual historical numbers.
+
+Hover over any **`?`** icon or table header below for a plain-English explanation.
+            """
+        )
+
+
+def _render_ai_connect_expander() -> None:
+    with st.expander("Connect an AI Agent (CLI & Local API)", expanded=False):
+        st.markdown(
+            """
+Any AI coding agent (Claude Code, Codex, Antigravity, OpenCode, Gemini CLI, or a local model)
+can inspect results, run bounded simulations, and read the run journal directly without scraping
+this UI. See `AGENTS.md` and `docs/AI_ADOPTION.md` in the repository for full schemas.
+
+```bash
+# Discover capabilities, parameter bounds, and glossary
+outgetter-ai describe --json
+
+# Pull the exact JSON brief shown on this page
+outgetter-ai summary --season 2025 --mode talent_neutral --json
+
+# Run a bounded offline What-If simulation (logged to logs/run_journal.jsonl)
+outgetter-ai simulate --season 2025 --budget-5d 85 --side-session-cap 22 --n-seasons 150 --json
+
+# Or start the localhost-only HTTP JSON API (default 127.0.0.1:8765)
+outgetter-ai serve --host 127.0.0.1 --port 8765
+```
+            """
+        )
+
+
 def main() -> None:
     st.set_page_config(page_title="outgetter MLB Pitching-Staff Simulator", layout="wide")
     data_dir, is_demo = resolve_data_dir()
@@ -270,6 +397,8 @@ def main() -> None:
         "Comparing a 13-arm positionless out-getter pool (with live side-sessions) "
         "against a traditional 5-starter + 8-reliever staff at equal payroll."
     )
+    _render_start_here_expander()
+
     if is_demo:
         st.info(
             "Loaded compact committed demo snapshot (`data/demo/`). Run "
@@ -292,7 +421,11 @@ def main() -> None:
     sens_df = pd.read_parquet(sens_path) if sens_path.is_file() else pd.DataFrame()
 
     tab_exec, tab_sandbox, tab_method = st.tabs(
-        ["Executive Brief", "Interactive What-If Sandbox", "Methodology & Data Audit"]
+        [
+            "Executive Brief",
+            "Interactive What-If Sandbox",
+            "Methodology, Realism Audit & Glossary",
+        ]
     )
 
     with tab_exec:
@@ -301,13 +434,19 @@ def main() -> None:
             "Season Scope",
             options=["All Cached Seasons"] + [str(s) for s in seasons],
             index=0,
+            help=WIDGET_TOOLTIPS["season_scope"],
         )
         mode_choice = col_b.radio(
             "Comparison Mode",
             options=["Talent-Neutral Counterfactual", "Empirical Cohorts"],
             horizontal=True,
+            help=WIDGET_TOOLTIPS["comparison_mode"],
         )
         is_tn = mode_choice == "Talent-Neutral Counterfactual"
+        mode_code = "talent_neutral" if is_tn else "empirical_cohorts"
+        season_arg: int | str = (
+            "all" if season_choice == "All Cached Seasons" else int(season_choice)
+        )
 
         filt_sum = summary_df[summary_df["is_talent_neutral"] == is_tn].copy()
         filt_out = (
@@ -322,8 +461,20 @@ def main() -> None:
                 filt_out = filt_out[filt_out["season"] == yr]
 
         table = build_comparison_table(filt_sum)
+        brief_payload: dict[str, object] = {}
+        try:
+            brief_payload = build_summary_brief(
+                season=season_arg, mode=mode_code, data_dir=data_dir
+            )
+        except Exception:
+            brief_payload = {}
+
+        paired_stats = brief_payload.get("paired_comparisons")
+        paired_map = paired_stats if isinstance(paired_stats, dict) else None
+
         st.subheader("Front-Office Strategy Comparison")
         if not table.empty:
+            st.success(build_plain_english_takeaway(table, mode_choice, season_choice, paired_map))
             ctrl_row = table[table["Strategy"] == label_strategy("control")]
             ta_row = table[table["Strategy"] == label_strategy("treatment_a")]
             tb_row = table[table["Strategy"] == label_strategy("treatment_b")]
@@ -336,32 +487,50 @@ def main() -> None:
                     "Treatment A vs Control (Wins)",
                     f"{ta_row['Pythag Wins'].iloc[0]:.1f}",
                     f"{delta_w:+.1f} W",
+                    help=WIDGET_TOOLTIPS["metric_win_delta"],
                 )
                 m2.metric(
                     "Treatment A vs Control (IL Days)",
                     f"{ta_row['IL Days'].iloc[0]:.1f}",
                     f"{delta_il:+.1f} d",
                     delta_color="inverse",
+                    help=WIDGET_TOOLTIPS["metric_il_delta"],
                 )
                 m3.metric(
                     "TTO3+ Exposure Reduction",
                     f"{ta_row['TTO3+ %'].iloc[0]:.1f}%",
                     f"{delta_tto:+.1f} pp",
                     delta_color="inverse",
+                    help=WIDGET_TOOLTIPS["metric_tto_delta"],
                 )
             if not tb_row.empty:
                 m4.metric(
                     "Treatment B Mean Wins",
                     f"{tb_row['Pythag Wins'].iloc[0]:.1f}",
                     f"p10-p90: {tb_row['Wins p10'].iloc[0]:.0f}-{tb_row['Wins p90'].iloc[0]:.0f}",
+                    help=WIDGET_TOOLTIPS["metric_tb_wins"],
                 )
-            st.dataframe(table, width="stretch", hide_index=True)
-            st.download_button(
+            st.dataframe(
+                table,
+                width="stretch",
+                hide_index=True,
+                column_config=build_table_column_config(table),
+            )
+            dl1, dl2 = st.columns(2)
+            dl1.download_button(
                 "Download Front-Office Memo (.md)",
                 data=build_executive_memo(table, season_choice, mode_choice, sens_df),
                 file_name="outgetter_executive_memo.md",
                 mime="text/markdown",
             )
+            if brief_payload:
+                dl2.download_button(
+                    "Download AI-Readable Brief (.json)",
+                    data=json.dumps(brief_payload, indent=2, sort_keys=True),
+                    file_name="outgetter_ai_brief.json",
+                    mime="application/json",
+                )
+            _render_ai_connect_expander()
 
         if not filt_out.empty:
             st.plotly_chart(
@@ -371,12 +540,15 @@ def main() -> None:
                 ),
                 width="stretch",
             )
+            st.caption(CHART_EXPLAINERS["win_distribution"])
 
         if season_choice == "All Cached Seasons" and len(seasons) > 1:
             st.plotly_chart(make_season_trend_figure(filt_sum), width="stretch")
+            st.caption(CHART_EXPLAINERS["season_trend"])
 
         if not trace_df.empty:
             st.plotly_chart(make_daily_trace_figure(trace_df), width="stretch")
+            st.caption(CHART_EXPLAINERS["daily_trace"])
 
     with tab_sandbox:
         st.subheader("Falsification Sensitivity Heatmaps (Talent-Neutral 2025)")
@@ -392,6 +564,7 @@ def main() -> None:
                 ),
                 width="stretch",
             )
+            h1.caption(CHART_EXPLAINERS["heatmap_budget_tto"])
             h2.plotly_chart(
                 make_sensitivity_heatmap(
                     sens_df,
@@ -402,26 +575,59 @@ def main() -> None:
                 ),
                 width="stretch",
             )
+            h2.caption(CHART_EXPLAINERS["heatmap_ss_stress"])
 
         st.subheader("Live Policy Sandbox")
         if is_demo:
             st.info(
                 "Interactive sandbox reruns require the local full cache generated by "
-                "`outgetter-sim --seasons 2025`."
+                "`outgetter-sim --seasons 2025` (or use `outgetter-ai simulate` locally)."
             )
         else:
             s_col1, s_col2, s_col3 = st.columns(3)
-            sb_season = s_col1.selectbox("Sandbox Season", options=seasons, index=len(seasons) - 1)
-            budget_5d = s_col2.slider("5-Day Pitch Budget", min_value=65, max_value=110, value=85)
-            budget_3d = s_col3.slider("3-Day Pitch Budget", min_value=30, max_value=60, value=45)
+            sb_season = s_col1.selectbox(
+                "Sandbox Season",
+                options=seasons,
+                index=len(seasons) - 1,
+                help=WIDGET_TOOLTIPS["sandbox_season"],
+            )
+            budget_5d = s_col2.slider(
+                "5-Day Pitch Budget",
+                min_value=65,
+                max_value=110,
+                value=85,
+                help=WIDGET_TOOLTIPS["budget_5d"],
+            )
+            budget_3d = s_col3.slider(
+                "3-Day Pitch Budget",
+                min_value=30,
+                max_value=60,
+                value=45,
+                help=WIDGET_TOOLTIPS["budget_3d"],
+            )
 
             s_col4, s_col5, s_col6 = st.columns(3)
-            ss_thresh = s_col4.slider("Live Side-Session Cap", min_value=0, max_value=26, value=22)
+            ss_thresh = s_col4.slider(
+                "Live Side-Session Cap",
+                min_value=0,
+                max_value=26,
+                value=22,
+                help=WIDGET_TOOLTIPS["ss_cap"],
+            )
             closer_cnt = s_col5.slider(
-                "Hybrid Closers (Treatment B)", min_value=0, max_value=4, value=2
+                "Hybrid Closers (Treatment B)",
+                min_value=0,
+                max_value=4,
+                value=2,
+                help=WIDGET_TOOLTIPS["closer_cnt"],
             )
             n_trials = s_col6.slider(
-                "Simulated Seasons", min_value=100, max_value=250, value=150, step=25
+                "Simulated Seasons",
+                min_value=100,
+                max_value=250,
+                value=150,
+                step=25,
+                help=WIDGET_TOOLTIPS["n_trials"],
             )
 
             opt1, opt2, opt3 = st.columns(3)
@@ -430,10 +636,23 @@ def main() -> None:
                 ["Low (75%)", "Median (100%)", "High (135%)"],
                 index=1,
                 horizontal=True,
+                help=WIDGET_TOOLTIPS["payroll_tier"],
             )
-            sb_tn = opt2.checkbox("Talent-Neutral Counterfactual", value=True)
-            sb_platoon = opt3.checkbox("L/R Platoon Matching", value=True)
-            sb_extras = st.checkbox("Extra Innings (Ghost Runner)", value=True)
+            sb_tn = opt2.checkbox(
+                "Talent-Neutral Counterfactual",
+                value=True,
+                help=WIDGET_TOOLTIPS["sb_tn"],
+            )
+            sb_platoon = opt3.checkbox(
+                "L/R Platoon Matching",
+                value=True,
+                help=WIDGET_TOOLTIPS["sb_platoon"],
+            )
+            sb_extras = st.checkbox(
+                "Extra Innings (Ghost Runner)",
+                value=True,
+                help=WIDGET_TOOLTIPS["sb_extras"],
+            )
 
             if st.button("Run What-If Simulation", type="primary"):
                 sched_df, enriched_df, il_rates_df = load_season_inputs(sb_season, data_dir)
@@ -460,25 +679,46 @@ def main() -> None:
                     enable_platoon_matching=sb_platoon,
                     enable_extra_innings=sb_extras,
                 )
-                with st.spinner(f"Simulating {n_trials} seasons per strategy..."):
+                with st.spinner(f"Simulating {n_trials} paired seasons per strategy..."):
                     sb_outs, sb_sums = simulate_suite(
                         suite,
                         extract_team_schedule_dates(sched_df),
                         cfg,
                         il_rates_df=il_rates_df,
                     )
+                sb_table = build_comparison_table(summarize_dataframe(sb_sums))
+                ctrl_o = [o for o in sb_outs if o.strategy == "control"]
+                ta_o = [o for o in sb_outs if o.strategy == "treatment_a"]
+                sb_pair = compute_paired_comparison(ctrl_o, ta_o)
+                st.success(
+                    build_plain_english_takeaway(
+                        sb_table,
+                        "Talent-Neutral Counterfactual" if sb_tn else "Empirical Cohorts",
+                        str(sb_season),
+                        {
+                            "treatment_a_vs_control": {
+                                "n_trials": sb_pair.n_trials,
+                                "prob_treatment_wins": sb_pair.prob_treatment_wins,
+                                "win_delta_ci95_low": sb_pair.win_delta_ci95_low,
+                                "win_delta_ci95_high": sb_pair.win_delta_ci95_high,
+                            }
+                        },
+                    )
+                )
                 st.dataframe(
-                    build_comparison_table(summarize_dataframe(sb_sums)),
+                    sb_table,
                     width="stretch",
                     hide_index=True,
+                    column_config=build_table_column_config(sb_table),
                 )
                 st.plotly_chart(
                     make_win_distribution_figure(
                         outcomes_dataframe(sb_outs),
-                        f"What-If Distribution ({sb_season}, {n_trials} seasons)",
+                        f"What-If Distribution ({sb_season}, {n_trials} paired seasons)",
                     ),
                     width="stretch",
                 )
+                st.caption(CHART_EXPLAINERS["win_distribution"])
 
     with tab_method:
         st.subheader("Cohorts, TTO Math, Platoons, and Counterfactual Design")
@@ -491,16 +731,35 @@ def main() -> None:
     (or >= 3 GS and >= 5 relief apps at >= 1.5 IP/app)
 - **Times Through the Order (TTO) Default Multipliers:** `{DEFAULT_TTO_MULTIPLIERS}`
   (overridden by empirical stratified Statcast pitch calibration when cached).
-- **Platoon & Extra Innings:** Models 3-batter opposing handedness pockets (L/R matching
-  with modest bonus) plus 10th-14th extra innings using a ghost-runner multiplier (`1.45x`).
-- **Causal IL Hazard:** Computes both same-season and prior-season (`t-1`) lagged cohort IL
-  rates to mitigate healthy-worker survivorship bias (`>= 15 GS` drops April-injured starters).
-  Talent-Neutral mode equalizes base IL hazard while keeping the `1.35x` high-stress inning
-  injury surcharge (`>= 25` pitches).
-- **Salaries & Provenance:** Precedence is `--salary-csv` > public Spotrac contract table
-  (`spotrac_public`) > labeled market proxy (`estimated_market_model`).
+- **Run Dispersion & Extra Innings:** Models inning scoring with an overdispersed Negative
+  Binomial distribution (`var/mean = 2.25`, matching real MLB team game scoring variance)
+  plus 10th-14th extra innings using MLB's RE24 automatic-runner multiplier (`2.15x`).
+- **Causal IL Hazard & Date Clamping:** Reconstructs non-overlapping stints clamped to the
+  regular season and groups rates by prior-season (`t-1`) role to curb survivorship bias.
+- **Salaries & Provenance:** Precedence is `--salary-csv` > public Spotrac pitcher-only
+  contracts (`spotrac_public`, Unicode-normalized) > labeled market proxy
+  (`estimated_market_model`).
             """
         )
+
+        audit_path = data_dir / "calibration_audit_all_seasons.parquet"
+        if audit_path.is_file():
+            st.subheader("MLB Realism Calibration Audit (2022–2026)")
+            st.caption(
+                "Compares simulated Control teams against real MLB regular-season team runs "
+                "allowed, extra innings per 162 games, and innings pitched beyond the top 13 arms."
+            )
+            st.dataframe(pd.read_parquet(audit_path), width="stretch", hide_index=True)
+
+        boot_path = data_dir / "roster_bootstrap_2025.parquet"
+        if boot_path.is_file():
+            st.subheader("Multi-Roster Bootstrap Robustness (2025)")
+            st.caption(
+                "Tests whether the Treatment A minus Control difference repeats across multiple "
+                "random equal-payroll 13-man roster builds instead of one lucky draw."
+            )
+            boot_df = pd.read_parquet(boot_path)
+            st.dataframe(boot_df, width="stretch", hide_index=True)
 
         cal = load_calibration(data_dir / "empirical_calibration_2025.json", 2025)
         st.subheader("Empirical Statcast Calibration (2025)")
@@ -546,6 +805,28 @@ def main() -> None:
         if sal_cov_path.is_file():
             st.subheader("Salary Source Coverage (2022–2026)")
             st.dataframe(pd.read_parquet(sal_cov_path), width="stretch", hide_index=True)
+
+        st.subheader("Baseball & Simulation Glossary")
+        gloss_rows = [
+            {
+                "Term": entry["term"],
+                "Plain-English Meaning": entry["plain_english"],
+                "Why It Matters": entry["why_it_matters"],
+            }
+            for entry in GLOSSARY.values()
+        ]
+        st.dataframe(pd.DataFrame(gloss_rows), width="stretch", hide_index=True)
+
+        st.subheader("Recent Run Journal")
+        j_entries = read_journal_entries(limit=10)
+        if j_entries:
+            st.dataframe(pd.DataFrame(j_entries), width="stretch", hide_index=True)
+        else:
+            st.info(
+                "No local run-journal entries found yet (`logs/run_journal.jsonl`). Runs invoked "
+                "via `outgetter-sim`, `outgetter-ai simulate`, or `POST /api/v1/simulate` "
+                "automatically append structured audit entries here."
+            )
 
         st.subheader("Offline Parquet Cache Audit (DuckDB)")
         st.dataframe(_parquet_audit_table(data_dir), width="stretch", hide_index=True)

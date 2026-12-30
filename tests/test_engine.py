@@ -3,19 +3,26 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
+import numpy as np
+import pandas as pd
 import pytest
 
 from outgetter.cohorts import (
     build_equal_payroll_staffs,
     build_talent_neutral_suite,
 )
+from outgetter.sim.audit import compute_mlb_calibration_audit, run_roster_bootstrap
 from outgetter.sim.engine import (
     SimulationConfig,
+    _inning_runs_from_u,
     check_fast_arm_parity,
+    compute_paired_comparison,
     simulate_daily_trace,
     simulate_strategy,
     simulate_suite,
+    summarize_dataframe,
     summarize_outcomes,
     synthetic_mlb_schedule,
 )
@@ -98,3 +105,65 @@ def test_simulation_il_triggers_and_speed_sanity() -> None:
     assert summary.il_stints_mean > 0.0
     assert summary.il_days_mean > 0.0
     assert summary.pythag_wins_mean == pytest.approx(sum(o.pythagorean_wins for o in outs) / 100.0)
+
+
+def test_negbin_overdispersion_extra_innings_crn_and_audit(tmp_path: Path) -> None:
+    rng = np.random.default_rng(123)
+    us = rng.random(25_000)
+    lam = 4.45 / 9.0
+    draws = np.array([_inning_runs_from_u(lam, 2.25, float(u)) for u in us], dtype=float)
+    assert draws.mean() == pytest.approx(lam, abs=0.04)
+    assert (draws.var() / draws.mean()) > 1.8
+
+    pool = _synthetic_pool()
+    suite = build_equal_payroll_staffs(pool, season=2025, target_payroll_usd=75_000_000.0, seed=5)
+    tn = build_talent_neutral_suite(suite)
+    sched = synthetic_mlb_schedule(2025)
+    cfg = SimulationConfig(seed=321, n_seasons=40, enable_extra_innings=True)
+
+    outs, sums = simulate_suite(tn, sched, cfg)
+    ctrl_sum = next(s for s in sums if s.strategy == "control")
+    # Independent NegBin extra innings + RE24 ghost runner should sit well below the old 80+ bug.
+    assert 10.0 <= ctrl_sum.extra_innings_mean <= 45.0
+
+    ctrl_o = [o for o in outs if o.strategy == "control"]
+    ta_o = [o for o in outs if o.strategy == "treatment_a"]
+    paired = compute_paired_comparison(ctrl_o, ta_o)
+    assert paired.n_trials == 40
+    assert paired.win_delta_ci95_low <= paired.win_delta_mean <= paired.win_delta_ci95_high
+    assert 0.0 <= paired.prob_treatment_wins <= 1.0
+
+    boot = run_roster_bootstrap(
+        pool, sched, il_rates_df=None, season=2025, config=cfg, n_rosters=2, trials_per_roster=10
+    )
+    assert len(boot) == 4
+    assert set(boot["is_talent_neutral"]) == {False, True}
+
+    pd.DataFrame(
+        [
+            {
+                "home_team_id": 1,
+                "away_team_id": 2,
+                "home_score": 4,
+                "away_score": 3,
+                "game_pk": 1,
+            },
+            {
+                "home_team_id": 2,
+                "away_team_id": 1,
+                "home_score": 5,
+                "away_score": 5,
+                "game_pk": 2,
+            },
+        ]
+    ).to_parquet(tmp_path / "schedules_2025.parquet", index=False)
+    pd.DataFrame(
+        [
+            {"game_pk": 1, "team_id": 1, "player_id": 10, "ip_decimal": 9.0},
+            {"game_pk": 2, "team_id": 1, "player_id": 10, "ip_decimal": 10.0},
+        ]
+    ).to_parquet(tmp_path / "pitcher_game_logs_2025.parquet", index=False)
+    audit = compute_mlb_calibration_audit(tmp_path, [2025], summarize_dataframe(sums))
+    assert len(audit) == 1
+    assert "ra_diff_vs_mlb" in audit.columns
+    assert "extra_inn_diff_vs_mlb" in audit.columns
