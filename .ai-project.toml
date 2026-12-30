@@ -1,0 +1,41 @@
+schema_version = 1
+name = "outgetter"
+project_type = ["python", "baseball", "simulation", "analytics"]
+skills = ["baseball_analytics", "data_analyst", "python", "software_development"]
+
+[context]
+include = [
+    "src/**/*.py",
+    "app/**/*.py",
+    "tests/**/*.py",
+    "pyproject.toml",
+    "README.md",
+    ".howlproject",
+]
+exclude = [
+    "**/__pycache__/**",
+    ".pytest_cache/**",
+    ".ruff_cache/**",
+    ".mypy_cache/**",
+    ".venv/**",
+    "data/raw/**",
+    "data/processed/**",
+    "dist/**",
+    "build/**",
+    "*.egg-info/**",
+    ".env",
+]
+
+[commands]
+test = ["pytest", "-q"]
+lint = ["ruff", "check", "."]
+
+[security]
+capabilities = [
+    "filesystem:repository",
+    "process:project_commands",
+]
+
+[routing]
+implementation = ["claude", "codex"]
+review = ["claude", "gemini"]

@@ -1,0 +1,21 @@
+# Data caches (never commit fetched API payloads or Parquet artifacts)
+data/raw/
+data/processed/
+
+# Python environments and build outputs
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Local secrets and OS files
+.env
+.DS_Store
