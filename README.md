@@ -85,3 +85,7 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 ## Project Planning
 
 Project milestones, tasks, and acceptance criteria are tracked externally via HowlProject (see `.howlproject` and `.ai-project.toml`) so source code and planning records remain cleanly separated.
+
+## 2025 season simulation report
+
+Read the [five-page PDF report](https://howlcipher.github.io/outgetter/downloads/outgetter_2025_season_report.pdf) for fresh paired simulations, uncertainty, a Detroit same-roster replay, and limitations. The [report source](docs/reports/2025-season-study.md) and [aggregate evidence](docs/reports/2025-season-evidence.json) are included for reproducibility.

@@ -33,6 +33,7 @@ def test_build_static_site_outputs_valid_html_bundle_and_public_api(tmp_path: Pa
         "api/v1/teams.json",
         "openapi.json",
         "downloads/outgetter_executive_memo.md",
+        "downloads/outgetter_2025_season_report.pdf",
     )
     for rel in expected_files:
         assert (out_dir / rel).is_file(), f"missing {rel}"
@@ -78,6 +79,9 @@ def test_build_static_site_outputs_valid_html_bundle_and_public_api(tmp_path: Pa
 
     memo = (out_dir / "downloads/outgetter_executive_memo.md").read_text(encoding="utf-8")
     assert "# outgetter Front-Office Memo" in memo
+    report = out_dir / "downloads/outgetter_2025_season_report.pdf"
+    assert report.read_bytes().startswith(b"%PDF-")
+    assert "./downloads/outgetter_2025_season_report.pdf" in html
 
 
 def test_site_builder_cli_entrypoint(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
