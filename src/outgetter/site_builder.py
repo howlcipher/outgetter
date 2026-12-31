@@ -256,6 +256,7 @@ def build_static_site(
         "teams": f"{norm_url}api/v1/teams.json",
         "openapi": f"{norm_url}openapi.json",
         "executive_memo": f"{norm_url}downloads/outgetter_executive_memo.md",
+        "season_report": f"{norm_url}downloads/outgetter_2025_season_report.pdf",
     }
 
     openapi_spec = build_openapi_spec()
@@ -282,6 +283,10 @@ def build_static_site(
     memo_path = output_dir / "downloads/outgetter_executive_memo.md"
     memo_path.parent.mkdir(parents=True, exist_ok=True)
     memo_path.write_text(memo_md, encoding="utf-8")
+    shutil.copy2(
+        WEB_ASSETS_DIR / "outgetter_2025_season_report.pdf",
+        memo_path.parent / "outgetter_2025_season_report.pdf",
+    )
 
     files = [p for p in output_dir.rglob("*") if p.is_file()]
     total_bytes = sum(p.stat().st_size for p in files)
