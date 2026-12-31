@@ -42,6 +42,10 @@ def test_build_static_site_outputs_valid_html_bundle_and_public_api(tmp_path: Pa
         assert token in html
     assert ("/run" + "/media") not in html and ("/home" + "/") not in html
 
+    css = (out_dir / "assets/styles.css").read_text(encoding="utf-8")
+    assert "display: none !important" in css
+    assert "minmax(0, 1fr)" in css
+
     bundle = json.loads((out_dir / "data/site_bundle.json").read_text(encoding="utf-8"))
     assert bundle["schema"] == "outgetter.site_bundle/v1"
     assert len(bundle["team_replay"]) == 30

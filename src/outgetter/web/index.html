@@ -34,7 +34,7 @@
       </div>
       <div class="header-actions">
         <button id="share-btn" type="button" class="btn btn-secondary" aria-label="Share link to this view">
-          Share View
+          Share
         </button>
         <button id="theme-btn" type="button" class="btn btn-ghost" aria-label="Toggle light and dark theme" title="Toggle theme">
           Theme
@@ -44,17 +44,17 @@
         </a>
       </div>
     </div>
-
-    <nav class="tab-nav" aria-label="Dashboard sections">
-      <div class="container tab-list" role="tablist">
-        <button type="button" role="tab" class="tab-btn" id="tab-overview" aria-selected="true" aria-controls="panel-overview" data-tab="overview">Overview</button>
-        <button type="button" role="tab" class="tab-btn" id="tab-demo" aria-selected="false" aria-controls="panel-demo" data-tab="demo">Live Demo</button>
-        <button type="button" role="tab" class="tab-btn" id="tab-teams" aria-selected="false" aria-controls="panel-teams" data-tab="teams">30 MLB Teams</button>
-        <button type="button" role="tab" class="tab-btn" id="tab-audit" aria-selected="false" aria-controls="panel-audit" data-tab="audit">Audit &amp; Glossary</button>
-        <button type="button" role="tab" class="tab-btn" id="tab-ai" aria-selected="false" aria-controls="panel-ai" data-tab="ai">AI &amp; API</button>
-      </div>
-    </nav>
   </header>
+
+  <nav class="tab-nav" aria-label="Dashboard sections">
+    <div class="container tab-list" role="tablist">
+      <button type="button" role="tab" class="tab-btn" id="tab-overview" aria-selected="true" aria-controls="panel-overview" data-tab="overview">Overview</button>
+      <button type="button" role="tab" class="tab-btn" id="tab-demo" aria-selected="false" aria-controls="panel-demo" data-tab="demo">Live Demo</button>
+      <button type="button" role="tab" class="tab-btn" id="tab-teams" aria-selected="false" aria-controls="panel-teams" data-tab="teams">30 MLB Teams</button>
+      <button type="button" role="tab" class="tab-btn" id="tab-audit" aria-selected="false" aria-controls="panel-audit" data-tab="audit">Audit &amp; Glossary</button>
+      <button type="button" role="tab" class="tab-btn" id="tab-ai" aria-selected="false" aria-controls="panel-ai" data-tab="ai">AI &amp; API</button>
+    </div>
+  </nav>
 
   <main id="main-content" class="container main-area">
     <div id="status-banner" class="banner banner-info" role="status" aria-live="polite" hidden></div>
@@ -133,7 +133,7 @@
           <a class="text-link" href="./downloads/outgetter_executive_memo.md" download>Download Memo (.md)</a>
         </div>
         <div id="compare-mobile-cards" class="mobile-compare-cards"></div>
-        <div class="table-wrap desktop-compare-table">
+        <div class="table-wrap desktop-only-table">
           <table id="compare-table" class="data-table"></table>
         </div>
       </section>
@@ -276,7 +276,8 @@
 
       <section class="card">
         <h3 class="chart-title">Club Breakdown Table</h3>
-        <div class="table-wrap">
+        <div id="teams-mobile-cards" class="mobile-compare-cards"></div>
+        <div class="table-wrap desktop-only-table">
           <table id="teams-table" class="data-table"></table>
         </div>
       </section>

@@ -406,19 +406,35 @@ function fmt(val, digits = 2) {
   return Number.isFinite(num) ? num.toFixed(digits) : "—";
 }
 
+function isMobileViewport() {
+  return typeof window !== "undefined" && window.innerWidth < 640;
+}
+
+function shortStrategyLabel(code) {
+  if (code === "control") return "Control";
+  if (code === "treatment_a") return "Out-Getters";
+  if (code === "treatment_b") return "Hybrid";
+  return STRATEGY_LABELS[code] || code;
+}
+
 function plotlyThemeLayout() {
   const isDark =
     document.documentElement.dataset.theme === "dark" ||
     (!document.documentElement.dataset.theme &&
       window.matchMedia &&
       window.matchMedia("(prefers-color-scheme: dark)").matches);
+  const mobile = isMobileViewport();
   return {
     paper_bgcolor: "rgba(0,0,0,0)",
     plot_bgcolor: "rgba(0,0,0,0)",
-    font: { color: isDark ? "#F1F5F9" : "#0F172A", family: "system-ui, sans-serif", size: 12 },
-    margin: { t: 28, r: 16, b: 48, l: 50 },
-    xaxis: { gridcolor: isDark ? "#334155" : "#E2E8F0" },
-    yaxis: { gridcolor: isDark ? "#334155" : "#E2E8F0" },
+    font: {
+      color: isDark ? "#F1F5F9" : "#0F172A",
+      family: "system-ui, sans-serif",
+      size: mobile ? 11 : 12,
+    },
+    margin: mobile ? { t: 18, r: 10, b: 48, l: 42 } : { t: 24, r: 16, b: 48, l: 52 },
+    xaxis: { gridcolor: isDark ? "#334155" : "#E2E8F0", automargin: true },
+    yaxis: { gridcolor: isDark ? "#334155" : "#E2E8F0", automargin: true },
   };
 }
 
@@ -429,12 +445,22 @@ function plotOrFallback(elId, traces, layout) {
     el.innerHTML = `<p class="muted">Interactive chart library unavailable offline. All numbers remain accessible in the tables above.</p>`;
     return;
   }
+  const mobile = isMobileViewport();
   const base = plotlyThemeLayout();
   const merged = Object.assign({}, base, layout, {
+    margin: Object.assign({}, base.margin, layout.margin || {}),
+    font: Object.assign({}, base.font, layout.font || {}),
     xaxis: Object.assign({}, base.xaxis, layout.xaxis || {}),
     yaxis: Object.assign({}, base.yaxis, layout.yaxis || {}),
   });
-  window.Plotly.react(el, traces, merged, { responsive: true, displayModeBar: false });
+  if (mobile) {
+    merged.dragmode = false;
+  }
+  window.Plotly.react(el, traces, merged, {
+    responsive: true,
+    displayModeBar: false,
+    scrollZoom: false,
+  });
 }
 
 function showBanner(msg) {
@@ -474,6 +500,9 @@ function activateTab(tabName) {
     const active = btn.dataset.tab === tabName;
     btn.setAttribute("aria-selected", active ? "true" : "false");
     btn.tabIndex = active ? 0 : -1;
+    if (active && typeof btn.scrollIntoView === "function") {
+      btn.scrollIntoView({ inline: "nearest", block: "nearest" });
+    }
   });
   VALID_TABS.forEach((name) => {
     const panel = document.getElementById(`panel-${name}`);
@@ -481,7 +510,7 @@ function activateTab(tabName) {
   });
   syncUrl();
   if (state.bundle) {
-    renderTabCharts(tabName);
+    requestAnimationFrame(() => renderTabCharts(tabName));
   }
 }
 
@@ -642,23 +671,24 @@ function renderOverview() {
   const ce = b.chart_explainers || {};
   document.getElementById("explain-win-dist").textContent = ce.win_distribution || "";
   document.getElementById("explain-season-trend").textContent = ce.season_trend || "";
-  renderOverviewCharts();
+  if (state.tab === "overview") renderOverviewCharts();
 }
 
 function renderOverviewCharts() {
   const b = state.bundle;
+  const mobile = isMobileViewport();
   const isTn = state.mode === "talent_neutral";
   const outRows = (b.outcomes_sample || []).filter((r) => Boolean(r.is_talent_neutral) === isTn);
   const colors = { control: "#64748B", treatment_a: "#1D4ED8", treatment_b: "#047857" };
   const boxTraces = ["control", "treatment_a", "treatment_b"].map((code) => ({
     type: "box",
-    name: code === "control" ? "Control" : code === "treatment_a" ? "Out-Getters" : "Hybrid",
+    name: shortStrategyLabel(code),
     y: outRows.filter((r) => r.strategy === code).map((r) => Number(r.pythagorean_wins)),
     marker: { color: colors[code] },
     boxmean: true,
   }));
   plotOrFallback("chart-win-dist", boxTraces, {
-    yaxis: { title: "Simulated Wins (2025 sample)" },
+    yaxis: { title: "Simulated Wins (2025)" },
     showlegend: false,
   });
 
@@ -670,7 +700,7 @@ function renderOverviewCharts() {
     return {
       type: "scatter",
       mode: "lines+markers",
-      name: STRATEGY_LABELS[code],
+      name: mobile ? shortStrategyLabel(code) : STRATEGY_LABELS[code],
       x: sub.map((r) => Number(r.season)),
       y: sub.map((r) => Number(r.pythag_wins_mean)),
       line: { color: colors[code], width: 3 },
@@ -680,16 +710,22 @@ function renderOverviewCharts() {
   plotOrFallback("chart-season-trend", lineTraces, {
     xaxis: { title: "Season", dtick: 1 },
     yaxis: { title: "Mean Wins" },
-    legend: { orientation: "h", y: -0.25 },
+    legend: { orientation: "h", y: mobile ? -0.32 : -0.25 },
+    margin: mobile ? { t: 18, r: 10, b: 64, l: 42 } : undefined,
   });
+}
+
+function renderDemoExplainers() {
+  const ce = state.bundle.chart_explainers || {};
+  document.getElementById("explain-heat-budget").textContent = ce.heatmap_budget_tto || "";
+  document.getElementById("explain-heat-ss").textContent = ce.heatmap_ss_stress || "";
+  document.getElementById("explain-elasticity").textContent = ce.payroll_elasticity || "";
 }
 
 function renderDemoCharts() {
   const b = state.bundle;
-  const ce = b.chart_explainers || {};
-  document.getElementById("explain-heat-budget").textContent = ce.heatmap_budget_tto || "";
-  document.getElementById("explain-heat-ss").textContent = ce.heatmap_ss_stress || "";
-  document.getElementById("explain-elasticity").textContent = ce.payroll_elasticity || "";
+  const mobile = isMobileViewport();
+  renderDemoExplainers();
 
   const makeHeat = (elId, gridName, xTitle, yTitle) => {
     const sub = (b.sensitivity || []).filter((r) => r.grid_name === gridName);
@@ -701,23 +737,38 @@ function renderDemoCharts() {
         return hit ? Number(hit.win_delta_a_vs_control) : 0;
       }),
     );
-    plotOrFallback(
-      elId,
-      [
-        {
-          type: "heatmap",
-          x: xs.map(String),
-          y: ys.map(String),
-          z,
-          colorscale: "RdBu",
-          zmid: 0,
-          text: z.map((row) => row.map((v) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}`)),
-          texttemplate: "%{text}",
-          colorbar: { title: "ΔW" },
-        },
-      ],
-      { xaxis: { title: xTitle }, yaxis: { title: yTitle } },
-    );
+    const trace = {
+      type: "heatmap",
+      x: xs.map(String),
+      y: ys.map(String),
+      z,
+      colorscale: "RdBu",
+      zmid: 0,
+      text: z.map((row) => row.map((v) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}`)),
+      texttemplate: "%{text}",
+      colorbar: mobile
+        ? {
+            title: { text: "ΔW", side: "right", font: { size: 10 } },
+            orientation: "h",
+            x: 0.5,
+            xanchor: "center",
+            y: -0.34,
+            yanchor: "top",
+            thickness: 10,
+            len: 0.88,
+            tickfont: { size: 10 },
+          }
+        : { title: "ΔW" },
+    };
+    if (mobile) {
+      trace.textfont = { size: 9 };
+    }
+    plotOrFallback(elId, [trace], {
+      height: mobile ? 340 : undefined,
+      xaxis: { title: { text: xTitle, standoff: 8 }, type: "category" },
+      yaxis: { title: yTitle, type: "category" },
+      margin: mobile ? { t: 16, r: 10, b: 108, l: 46 } : undefined,
+    });
   };
   makeHeat("chart-heat-budget", "budget_vs_tto", "5-Day Pitch Budget", "TTO3+ Mult");
   makeHeat("chart-heat-ss", "side_session_vs_stress", "Side-Session Cap", "High-Stress Pitches");
@@ -743,10 +794,11 @@ function renderDemoCharts() {
   plotOrFallback("chart-elasticity", elTraces, {
     xaxis: { title: "Payroll Tier (% of MLB Median)" },
     yaxis: { title: "Win Delta (A − Control)", zeroline: true },
-    legend: { orientation: "h", y: -0.25 },
+    legend: { orientation: "h", y: mobile ? -0.32 : -0.25 },
+    margin: mobile ? { t: 18, r: 10, b: 64, l: 42 } : undefined,
   });
 
-  if (state.lastDemo) renderLiveDemoResult(state.lastDemo);
+  if (state.lastDemo) renderLiveDemoResult(state.lastDemo, true);
 }
 
 function readDemoParams() {
@@ -769,7 +821,7 @@ function syncDemoSliderOutputs() {
   document.getElementById("val-repfip").textContent = p.repFip.toFixed(2);
 }
 
-function renderLiveDemoResult(res) {
+function renderLiveDemoResult(res, renderChart = true) {
   const tk = document.getElementById("demo-takeaway");
   tk.hidden = false;
   tk.className = `callout ${res.winDeltaMean >= 0 ? "callout-success" : "callout-warn"}`;
@@ -786,6 +838,7 @@ function renderLiveDemoResult(res) {
     )
     .join("");
 
+  if (!renderChart) return;
   plotOrFallback(
     "chart-demo-deltas",
     [
@@ -797,7 +850,7 @@ function renderLiveDemoResult(res) {
       },
     ],
     {
-      xaxis: { title: "Paired Win Delta (Out-Getters − Classic Rotation)", zeroline: true },
+      xaxis: { title: "Paired Win Delta (Out-Getters − Classic)", zeroline: true },
       yaxis: { title: "Simulated Seasons" },
       shapes: [
         { type: "line", x0: 0, x1: 0, y0: 0, y1: 1, yref: "paper", line: { color: "#B91C1C", dash: "dash", width: 2 } },
@@ -852,6 +905,23 @@ function renderTeams() {
           String(r.team_name).toLowerCase().includes(q),
       )
     : rows;
+  document.getElementById("teams-mobile-cards").innerHTML = filtered
+    .map((r) => {
+      const delta = Number(r.win_delta_a_vs_control);
+      return `
+      <article class="strat-mini-card">
+        <h3><strong>${escapeHtml(r.team_abbr)}</strong> · ${escapeHtml(r.team_name)}</h3>
+        <dl class="mini-stats">
+          <div><dt>Payroll</dt><dd>$${fmt(r.roster_payroll_m, 1)}M</dd></div>
+          <div><dt>FIP</dt><dd>${fmt(r.roster_mean_fip)}</dd></div>
+          <div><dt>P(Win)</dt><dd>${fmt(Number(r.prob_a_beats_control) * 100, 0)}%</dd></div>
+          <div><dt>Control W</dt><dd>${fmt(r.control_wins, 1)}</dd></div>
+          <div><dt>Pool W</dt><dd>${fmt(r.treatment_a_wins, 1)}</dd></div>
+          <div><dt>ΔW</dt><dd class="${delta >= 0 ? "delta-pos" : "delta-neg"}">${delta >= 0 ? "+" : ""}${fmt(delta)}</dd></div>
+        </dl>
+      </article>`;
+    })
+    .join("");
   document.getElementById("teams-table").innerHTML = `
     <thead><tr><th>Club</th><th class="num">Payroll</th><th class="num">FIP</th><th class="num">Control W</th><th class="num">Pool W</th><th class="num">ΔW</th><th class="num">P(Win)</th></tr></thead>
     <tbody>${filtered
@@ -868,10 +938,11 @@ function renderTeams() {
       )
       .join("")}</tbody>`;
   document.getElementById("explain-teams").textContent = (b.chart_explainers || {}).team_replay || "";
-  renderTeamChart();
+  if (state.tab === "teams") renderTeamChart();
 }
 
 function renderTeamChart() {
+  const mobile = isMobileViewport();
   const rows = (state.bundle.team_replay || [])
     .slice()
     .sort((a, b) => Number(a.win_delta_a_vs_control) - Number(b.win_delta_a_vs_control));
@@ -897,8 +968,10 @@ function renderTeamChart() {
       },
     ],
     {
+      height: mobile ? 620 : 680,
+      font: mobile ? { size: 10 } : undefined,
       xaxis: { title: "Win Delta (Same 13 Pitchers)", zeroline: true },
-      margin: { t: 20, r: 20, b: 48, l: 56 },
+      margin: mobile ? { t: 16, r: 12, b: 44, l: 42 } : { t: 20, r: 20, b: 48, l: 56 },
     },
   );
 }
@@ -956,10 +1029,11 @@ function renderAuditAndGlossary() {
 
   document.getElementById("explain-daily-trace").textContent = (b.chart_explainers || {}).daily_trace || "";
   renderGlossary();
-  renderDailyTraceChart();
+  if (state.tab === "audit") renderDailyTraceChart();
 }
 
 function renderDailyTraceChart() {
+  const mobile = isMobileViewport();
   const rows = state.bundle.daily_trace || [];
   const colors = { control: "#64748B", treatment_a: "#1D4ED8", treatment_b: "#047857" };
   const traces = ["control", "treatment_a", "treatment_b"].map((code) => {
@@ -969,7 +1043,7 @@ function renderDailyTraceChart() {
     return {
       type: "scatter",
       mode: "lines",
-      name: STRATEGY_LABELS[code],
+      name: mobile ? shortStrategyLabel(code) : STRATEGY_LABELS[code],
       x: sub.map((r) => Number(r.game_num)),
       y: sub.map((r) => Number(r.cumulative_aaa_innings)),
       line: { color: colors[code], width: 2.5 },
@@ -977,8 +1051,9 @@ function renderDailyTraceChart() {
   });
   plotOrFallback("chart-daily-trace", traces, {
     xaxis: { title: "Game Number (1–162)" },
-    yaxis: { title: "Cumulative AAA Replacement IP" },
-    legend: { orientation: "h", y: -0.25 },
+    yaxis: { title: "Cumulative AAA IP" },
+    legend: { orientation: "h", y: mobile ? -0.32 : -0.25 },
+    margin: mobile ? { t: 18, r: 10, b: 64, l: 42 } : undefined,
   });
 }
 
@@ -1066,17 +1141,26 @@ function setupTooltips() {
     }
     activeBtn = btn;
     pop.textContent = btn.dataset.tip || "";
+    pop.style.visibility = "hidden";
     pop.hidden = false;
     const rect = btn.getBoundingClientRect();
-    const left = Math.min(Math.max(12, rect.left), window.innerWidth - 332);
-    const top = Math.min(rect.bottom + 8, window.innerHeight - 120);
+    const maxLeft = Math.max(12, window.innerWidth - pop.offsetWidth - 12);
+    const left = Math.min(Math.max(12, rect.left), maxLeft);
+    let top = rect.bottom + 8;
+    if (top + pop.offsetHeight > window.innerHeight - 12) {
+      top = rect.top - pop.offsetHeight - 8;
+    }
+    top = Math.max(12, top);
     pop.style.left = `${left}px`;
     pop.style.top = `${top}px`;
+    pop.style.visibility = "visible";
   });
 
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") hide();
   });
+
+  window.addEventListener("scroll", hide, { passive: true });
 }
 
 function setupEvents() {
@@ -1214,6 +1298,17 @@ function setupEvents() {
   });
 
   setupTooltips();
+
+  let resizeTimer = null;
+  let lastWidth = window.innerWidth;
+  window.addEventListener("resize", () => {
+    if (window.innerWidth === lastWidth) return;
+    lastWidth = window.innerWidth;
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (state.bundle) renderTabCharts(state.tab);
+    }, 150);
+  });
 }
 
 async function init() {
@@ -1260,14 +1355,17 @@ async function init() {
     `outgetter v${state.bundle.meta.version} • Built from committed 2022–2026 demo artifacts (${state.bundle.meta.generated_at_utc})`;
 
   document.getElementById("loading-state").hidden = true;
-  renderOverview();
-  renderDemoCharts();
+  renderDemoExplainers();
   state.lastDemo = runBrowserDemoSim(readDemoParams());
-  renderLiveDemoResult(state.lastDemo);
+  renderLiveDemoResult(state.lastDemo, false);
+  state.tab = state.tab || "overview";
+  const initialTab = state.tab;
+  state.tab = "";
+  renderOverview();
   renderTeams();
   renderAuditAndGlossary();
   renderAiTab();
-  activateTab(state.tab);
+  activateTab(initialTab);
 }
 
 if (typeof module !== "undefined" && module.exports) {
