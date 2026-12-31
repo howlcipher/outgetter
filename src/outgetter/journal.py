@@ -17,6 +17,15 @@ from pathlib import Path
 
 DEFAULT_JOURNAL_PATH = Path("logs/run_journal.jsonl")
 JOURNAL_SCHEMA = "outgetter.journal_entry/v1"
+VALID_OPINION_VERDICTS = frozenset(
+    {
+        "SUPPORT_HYPOTHESIS",
+        "APPROVE_WITH_CAVEATS",
+        "SKEPTICAL",
+        "REJECT",
+        "NEEDS_MORE_DATA",
+    }
+)
 
 
 def resolve_journal_path(path: Path | None = None) -> Path:
@@ -94,3 +103,61 @@ def read_journal_entries(
         if isinstance(parsed, dict):
             entries.append(parsed)
     return list(reversed(entries[-limit:]))
+
+
+def append_ai_opinion(
+    actor: str,
+    verdict: str,
+    summary: str,
+    season: str = "all",
+    mode: str = "talent_neutral",
+    data_source: str = "processed",
+    caveats_noted: list[str] | None = None,
+    recommended_next_experiment: str = "",
+    path: Path | None = None,
+) -> tuple[JournalEntry, Path]:
+    """Validate and append a structured AI analyst opinion entry to the run journal."""
+    clean_actor = str(actor).strip()
+    if not clean_actor or len(clean_actor) > 80:
+        raise ValueError("actor must be a non-empty string up to 80 characters")
+
+    clean_verdict = str(verdict).strip().upper()
+    if clean_verdict not in VALID_OPINION_VERDICTS:
+        allowed = ", ".join(sorted(VALID_OPINION_VERDICTS))
+        raise ValueError(f"invalid verdict {verdict!r}; expected one of: {allowed}")
+
+    clean_summary = str(summary).strip()
+    if not clean_summary or len(clean_summary) > 1500:
+        raise ValueError("summary must be a non-empty string up to 1500 characters")
+
+    clean_caveats: list[str] = []
+    if caveats_noted is not None:
+        if len(caveats_noted) > 8:
+            raise ValueError("caveats_noted may contain at most 8 items")
+        for item in caveats_noted:
+            txt = str(item).strip()
+            if len(txt) > 250:
+                raise ValueError("each caveat must be at most 250 characters")
+            if txt:
+                clean_caveats.append(txt)
+
+    clean_next = str(recommended_next_experiment).strip()
+    if len(clean_next) > 400:
+        raise ValueError("recommended_next_experiment must be at most 400 characters")
+
+    entry = JournalEntry(
+        event_type="ai_opinion",
+        actor=clean_actor,
+        season=str(season),
+        mode=str(mode),
+        data_source=str(data_source),
+        params={
+            "verdict": clean_verdict,
+            "caveats_noted": clean_caveats,
+            "recommended_next_experiment": clean_next,
+        },
+        metrics={},
+        notes=clean_summary,
+    )
+    written_path = append_journal_entry(entry, path=path)
+    return entry, written_path

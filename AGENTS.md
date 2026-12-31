@@ -1,24 +1,31 @@
 # AGENTS.md — AI Agent Guide for `outgetter`
 
-`outgetter` is a reproducible, offline-first MLB pitching-staff Monte Carlo simulator and Streamlit dashboard. Any AI coding agent (Claude Code, Codex, Antigravity, OpenCode, Gemini CLI, or a local model) can read its results, run bounded simulations, and verify changes without external API calls or credentials.
+`outgetter` (`v0.3.0`) is a reproducible, offline-first MLB pitching-staff Monte Carlo simulator, 30-team same-roster explorer, and Streamlit dashboard. Any AI coding agent (Claude Code, Codex, Antigravity, OpenCode, Gemini CLI, or a local model) can inspect results, run deterministic evidence checks, simulate any MLB club, and append structured opinions to the journal without external API calls or credentials.
 
 ## Quickstart Commands
 
 ```bash
-# Discover capabilities, parameter bounds, schemas, and glossary
+# Discover capabilities, schemas, OpenAPI, and glossary
 .venv/bin/outgetter-ai describe --json
 
-# Pull a structured + plain-English brief matching the dashboard
+# Pull structured + plain-English briefs and automated 5-check evidence review
 .venv/bin/outgetter-ai summary --season all --mode talent_neutral --json
-.venv/bin/outgetter-ai summary --season 2025 --mode empirical_cohorts --json
+.venv/bin/outgetter-ai review --season all --json
 
-# Run a bounded offline Common-Random-Numbers simulation (appends logs/run_journal.jsonl)
+# Explore all 30 MLB teams or replay one real club's exact top-13 pitchers
+.venv/bin/outgetter-ai teams --season 2025 --json
+.venv/bin/outgetter-ai team --team DET --season 2025 --n-seasons 150 --json
+
+# Run a bounded offline equal-payroll simulation (appends logs/run_journal.jsonl)
 .venv/bin/outgetter-ai simulate --season 2025 --budget-5d 85 --side-session-cap 22 --n-seasons 150 --json
+
+# Append a structured AI analyst opinion (kept separate from simulation logs)
+.venv/bin/outgetter-ai note --actor my-agent --verdict APPROVE_WITH_CAVEATS --summary "..." --json
 
 # Inspect recent structured run-journal entries
 .venv/bin/outgetter-ai journal --limit 20 --json
 
-# Start the loopback-only HTTP JSON API (default 127.0.0.1:8765)
+# Start the loopback-only HTTP JSON API (+ GET /openapi.json)
 .venv/bin/outgetter-api --host 127.0.0.1 --port 8765
 ```
 
@@ -34,7 +41,7 @@
 ## Architecture & Data Rules
 
 - **Offline runtime:** Runtime code (`app/dashboard.py`, `outgetter-ai`, `outgetter-api`, `pytest`) never hits MLB Stats API, Statcast, or Spotrac.
-- **Data fallback:** `data/processed/` holds full local 2022–2026 caches (gitignored). Fresh clones fall back automatically to the compact committed `data/demo/` bundle (`data_source: "demo"`), where read endpoints work and live simulations return `503` / `FileNotFoundError` cleanly.
-- **Journal convention:** Diagnostic logs write to `stderr`; pure JSON writes to `stdout`. Baseline and AI simulation runs append versioned `outgetter.journal_entry/v1` JSONL rows to `logs/run_journal.jsonl` (gitignored, override via `OUTGETTER_JOURNAL_PATH`).
-- **Interpretation guardrails:** Always inspect `mlb_realism_audit`, compare `empirical_cohorts` vs. `talent_neutral`, and check `roster_bootstrap_summary` before offering strategic opinions. See `docs/AI_ADOPTION.md`.
+- **Data fallback:** `data/processed/` holds full local 2021–2026 caches (gitignored). Fresh clones fall back automatically to the compact committed `data/demo/` bundle (`data_source: "demo"`), where read endpoints work and live simulations return `503` / `FileNotFoundError` cleanly.
+- **Two-way journal convention:** Diagnostic logs write to `stderr`; pure JSON writes to `stdout`. Simulation runs (`baseline_run`, `ai_simulation`, `team_simulation`) and AI opinions (`ai_opinion`) append versioned `outgetter.journal_entry/v1` JSONL rows to `logs/run_journal.jsonl` (gitignored, override via `OUTGETTER_JOURNAL_PATH`).
+- **Interpretation guardrails:** Always inspect `outgetter-ai review --json`, `mlb_realism_audit`, `empirical_cohorts` vs. `talent_neutral`, and `roster_bootstrap_summary` before offering opinions. See `docs/AI_ADOPTION.md`.
 - **Public-repo hygiene:** Never commit local filesystem paths, private planning URLs, tokens, or `data/raw/`, `data/processed/`, or `logs/`.

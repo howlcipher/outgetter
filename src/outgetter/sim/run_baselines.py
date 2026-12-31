@@ -30,7 +30,12 @@ from outgetter.data.statcast_calibration import (
 )
 from outgetter.data.statcast_enrichment import enrich_season_metrics
 from outgetter.journal import JournalEntry, append_journal_entry, configure_logging
-from outgetter.sim.audit import compute_mlb_calibration_audit, run_roster_bootstrap
+from outgetter.sim.audit import (
+    compute_mlb_calibration_audit,
+    run_league_team_replay,
+    run_payroll_elasticity_sweep,
+    run_roster_bootstrap,
+)
 from outgetter.sim.engine import (
     SimulationConfig,
     extract_team_schedule_dates,
@@ -174,6 +179,8 @@ def export_demo_bundle(
         "salary_coverage_all_seasons.parquet",
         "calibration_audit_all_seasons.parquet",
         f"roster_bootstrap_{demo_season}.parquet",
+        f"payroll_elasticity_{demo_season}.parquet",
+        f"team_replay_{demo_season}.parquet",
     ):
         src = processed_dir / src_name
         if src.is_file():
@@ -219,6 +226,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--sweep-trials", type=int, default=100)
     parser.add_argument("--bootstrap-rosters", type=int, default=15)
     parser.add_argument("--bootstrap-trials", type=int, default=40)
+    parser.add_argument("--elasticity-trials", type=int, default=150)
+    parser.add_argument("--team-replay-trials", type=int, default=100)
+    parser.add_argument("--lag-seed-season", type=int, default=None)
     parser.add_argument("--no-journal", action="store_true")
     parser.add_argument("--export-demo", action="store_true")
     parser.add_argument("--demo-dir", type=Path, default=Path("data/demo"))
@@ -246,6 +256,33 @@ def main(argv: Sequence[str] | None = None) -> int:
     summaries: list[pd.DataFrame] = []
     prior_metrics: pd.DataFrame | None = None
     prior_season: int | None = None
+
+    if args.lag_seed_season is not None:
+        seed_yr = int(args.lag_seed_season)
+        seed_logs_p = args.processed_dir / f"pitcher_game_logs_{seed_yr}.parquet"
+        seed_metrics_p = args.processed_dir / f"pitcher_season_metrics_{seed_yr}.parquet"
+        if args.force_refresh or not seed_metrics_p.is_file():
+            if args.force_refresh or not seed_logs_p.is_file():
+                build_season_cache(
+                    season=seed_yr,
+                    raw_dir=args.raw_dir,
+                    processed_dir=args.processed_dir,
+                    force_refresh=args.force_refresh,
+                )
+            seed_logs = pd.read_parquet(seed_logs_p)
+            prior_metrics = enrich_season_metrics(
+                season=seed_yr,
+                logs_df=seed_logs,
+                raw_dir=args.raw_dir,
+                processed_dir=args.processed_dir,
+                force_refresh=args.force_refresh,
+                fangraphs_csv=args.fangraphs_csv,
+            )
+            prior_season = seed_yr
+            print(f"[outgetter-sim] lag_seed_season={seed_yr} cached ({len(prior_metrics)} arms)")
+        else:
+            prior_metrics = pd.read_parquet(seed_metrics_p)
+            prior_season = seed_yr
     for season in ordered_seasons:
         use_prior = prior_metrics if prior_season == season - 1 else None
         if use_prior is None:
@@ -335,6 +372,37 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.processed_dir / f"roster_bootstrap_{focus_season}.parquet", index=False
         )
 
+    elasticity_rows = 0
+    if args.elasticity_trials > 0:
+        elast_df = run_payroll_elasticity_sweep(
+            enr_f,
+            dates_f,
+            il_f,
+            season=focus_season,
+            config=trace_cfg,
+            n_seasons=args.elasticity_trials,
+            seed=args.seed,
+        )
+        elasticity_rows = len(elast_df)
+        elast_df.to_parquet(
+            args.processed_dir / f"payroll_elasticity_{focus_season}.parquet", index=False
+        )
+
+    replay_rows = 0
+    if args.team_replay_trials > 0:
+        replay_df = run_league_team_replay(
+            enr_f,
+            sched_f,
+            il_f,
+            season=focus_season,
+            config=trace_cfg,
+            n_seasons=args.team_replay_trials,
+        )
+        replay_rows = len(replay_df)
+        replay_df.to_parquet(
+            args.processed_dir / f"team_replay_{focus_season}.parquet", index=False
+        )
+
     if args.export_demo:
         export_demo_bundle(args.processed_dir, args.demo_dir, demo_season=focus_season)
 
@@ -355,9 +423,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "n_seasons": args.n_seasons,
                     "seed": args.seed,
                     "calibration_source": cal.calibration_source,
+                    "lag_seed_season": args.lag_seed_season,
                     "sweep_trials": args.sweep_trials,
                     "bootstrap_rosters": args.bootstrap_rosters,
-                    "bootstrap_trials": args.bootstrap_trials,
+                    "elasticity_trials": args.elasticity_trials,
+                    "team_replay_trials": args.team_replay_trials,
                 },
                 metrics={
                     "tn_control_wins_mean": round(ctrl_mean_w, 2),
@@ -365,6 +435,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "tn_control_extra_innings_mean": round(ctrl_ex, 2),
                     "audit_rows": len(audit_df),
                     "bootstrap_rows": boot_rows,
+                    "elasticity_rows": elasticity_rows,
+                    "team_replay_rows": replay_rows,
                 },
                 notes="Full baseline suite rebuild via outgetter-sim.",
                 elapsed_seconds=elapsed_total,
@@ -379,6 +451,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "rows": len(all_df),
                 "audit_rows": len(audit_df),
                 "bootstrap_rows": boot_rows,
+                "elasticity_rows": elasticity_rows,
+                "team_replay_rows": replay_rows,
                 "calibration_source": cal.calibration_source,
                 "summary_path": str(consolidated),
                 "demo_exported": bool(args.export_demo),

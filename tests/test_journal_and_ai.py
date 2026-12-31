@@ -13,13 +13,21 @@ import pytest
 
 from outgetter.ai_interface import (
     build_capabilities_payload,
+    build_evidence_review,
     build_summary_brief,
+    build_teams_payload,
     run_ai_simulation,
+    run_team_simulation,
 )
 from outgetter.ai_interface import main as ai_main
-from outgetter.api import create_api_server
+from outgetter.api import build_openapi_spec, create_api_server
 from outgetter.cohorts import build_equal_payroll_staffs, build_talent_neutral_suite
-from outgetter.journal import JournalEntry, append_journal_entry, read_journal_entries
+from outgetter.journal import (
+    JournalEntry,
+    append_ai_opinion,
+    append_journal_entry,
+    read_journal_entries,
+)
 from outgetter.sim.engine import (
     SimulationConfig,
     outcomes_dataframe,
@@ -231,7 +239,138 @@ def test_http_api_loopback_and_endpoints(tmp_path: Path) -> None:
         with pytest.raises(HTTPError) as nf_exc:
             urlopen(f"{base}/api/v1/missing", timeout=5)
         assert nf_exc.value.code == 404
+
+        with urlopen(f"{base}/openapi.json", timeout=5) as resp:
+            spec = json.loads(resp.read())
+            assert spec["openapi"] == "3.1.0"
+            assert "/api/v1/review" in spec["paths"]
+
+        with urlopen(f"{base}/api/v1/review?season=2025", timeout=5) as resp:
+            rev = json.loads(resp.read())
+            assert rev["schema"] == "outgetter.review/v1"
+            assert rev["verdict"] in (
+                "SUPPORTED",
+                "SUPPORTED_CONDITIONALLY",
+                "INCONCLUSIVE",
+                "FALSIFIED",
+            )
+
+        with urlopen(f"{base}/api/v1/teams?season=2025", timeout=5) as resp:
+            tms = json.loads(resp.read())
+            assert tms["schema"] == "outgetter.teams/v1"
+            assert len(tms["teams"]) == 30
+
+        note_req = Request(
+            f"{base}/api/v1/journal",
+            data=json.dumps(
+                {
+                    "actor": "test-reviewer",
+                    "verdict": "APPROVE_WITH_CAVEATS",
+                    "summary": "Evidence checks behave as documented.",
+                    "caveats_noted": ["Synthetic test data"],
+                }
+            ).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(note_req, timeout=5) as resp:
+            assert resp.status == 201
+            written = json.loads(resp.read())
+            assert written["schema"] == "outgetter.journal_write/v1"
+            assert written["entry"]["event_type"] == "ai_opinion"
+
+        bad_note_req = Request(
+            f"{base}/api/v1/journal",
+            data=json.dumps({"actor": "x", "verdict": "INVALID", "summary": "bad"}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(HTTPError) as bn_exc:
+            urlopen(bad_note_req, timeout=5)
+        assert bn_exc.value.code == 400
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_opinion_review_teams_and_team_simulation(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    proc, demo = _seed_processed_fixture(tmp_path)
+    jpath = tmp_path / "op_journal.jsonl"
+    # Give 13+ rows to Detroit Tigers (team_id=116) for same-roster replay.
+    club_rows = _synthetic_pool().head(14).copy()
+    club_rows["team_id"] = 116
+    club_rows["appearances"] = 30
+    club_rows["salary_source"] = "spotrac_public"
+    club_rows.to_parquet(proc / "pitcher_enriched_2025.parquet", index=False)
+
+    entry, _ = append_ai_opinion(
+        actor="claude",
+        verdict="SUPPORT_HYPOTHESIS",
+        summary="Consistent gain in unit fixture.",
+        caveats_noted=["small synthetic pool"],
+        recommended_next_experiment="Test 2025 DET live replay",
+        path=jpath,
+    )
+    assert entry.event_type == "ai_opinion"
+    with pytest.raises(ValueError, match="invalid verdict"):
+        append_ai_opinion("a", "NOPE", "bad", path=jpath)
+
+    rev = build_evidence_review(season=2025, processed_dir=proc, demo_dir=demo)
+    assert rev["schema"] == "outgetter.review/v1"
+    assert len(rev["checks"]) == 5  # type: ignore[arg-type]
+
+    tms = build_teams_payload(season=2025, processed_dir=proc, demo_dir=demo)
+    assert len(tms["teams"]) == 30  # type: ignore[arg-type]
+
+    tm_res = run_team_simulation(
+        {"team": "DET", "season": 2025, "n_seasons": 12, "notes": "det test"},
+        processed_dir=proc,
+        journal_path=jpath,
+    )
+    assert tm_res["schema"] == "outgetter.team_simulation/v1"
+    assert tm_res["team"]["team_abbr"] == "DET"  # type: ignore[index]
+
+    assert build_openapi_spec()["openapi"] == "3.1.0"
+    assert ai_main(["review", "--processed-dir", str(proc), "--demo-dir", str(demo), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["schema"] == "outgetter.review/v1"
+    assert ai_main(["teams", "--processed-dir", str(proc), "--demo-dir", str(demo), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["schema"] == "outgetter.teams/v1"
+    assert (
+        ai_main(
+            [
+                "team",
+                "--team",
+                "DET",
+                "--n-seasons",
+                "12",
+                "--processed-dir",
+                str(proc),
+                "--journal-path",
+                str(jpath),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["schema"] == "outgetter.team_simulation/v1"
+    assert (
+        ai_main(
+            [
+                "note",
+                "--actor",
+                "cli-agent",
+                "--verdict",
+                "NEEDS_MORE_DATA",
+                "--summary",
+                "Checking CLI note.",
+                "--journal-path",
+                str(jpath),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["schema"] == "outgetter.journal_write/v1"

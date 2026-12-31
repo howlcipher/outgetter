@@ -167,3 +167,20 @@ def test_negbin_overdispersion_extra_innings_crn_and_audit(tmp_path: Path) -> No
     assert len(audit) == 1
     assert "ra_diff_vs_mlb" in audit.columns
     assert "extra_inn_diff_vs_mlb" in audit.columns
+
+
+def test_availability_with_load_matches_availability_and_load_5day() -> None:
+    from datetime import date, timedelta
+
+    from outgetter.sim.engine import _FastArmState
+
+    arm = _FastArmState(outgetter_pool_policy())
+    d0 = date(2025, 4, 1).toordinal()
+    arm.record(d0, 20, 12, True)
+    arm.record(d0 + 2, 35, 20, False)
+    for off in range(1, 8):
+        d = d0 + off
+        ok, budget, ss_elig, post_ss, load_5 = arm.availability_with_load(d)
+        assert (ok, budget, ss_elig, post_ss) == arm.availability(d)
+        assert load_5 == arm.load_5day(d)
+    _ = timedelta(days=1)

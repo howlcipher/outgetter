@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "outgetter"
-version = "0.2.0"
+version = "0.3.0"
 description = "Reproducible MLB pitching-staff Monte Carlo simulation engine and Streamlit dashboard."
 readme = "README.md"
 requires-python = ">=3.11"

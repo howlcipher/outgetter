@@ -132,6 +132,43 @@ def test_dashboard_tables_memo_and_plotly_figures() -> None:
 
     for col in table.columns:
         assert str(col) in COLUMN_TOOLTIPS
-    assert len(GLOSSARY) >= 12
-    assert len(WIDGET_TOOLTIPS) >= 12
-    assert len(CHART_EXPLAINERS) >= 5
+    assert len(GLOSSARY) >= 15
+    assert len(WIDGET_TOOLTIPS) >= 14
+    assert len(CHART_EXPLAINERS) >= 7
+
+    elast_df = pd.DataFrame(
+        [
+            {"payroll_multiplier": 0.65, "is_talent_neutral": True, "win_delta_a_vs_control": 3.0},
+            {"payroll_multiplier": 1.00, "is_talent_neutral": True, "win_delta_a_vs_control": 3.4},
+            {
+                "payroll_multiplier": 0.65,
+                "is_talent_neutral": False,
+                "win_delta_a_vs_control": -1.5,
+            },
+        ]
+    )
+    fig_el = dash.make_payroll_elasticity_figure(elast_df)
+    assert len(fig_el.data) == 2
+
+    team_df = pd.DataFrame(
+        [
+            {
+                "team_abbr": "DET",
+                "team_name": "Detroit Tigers",
+                "win_delta_a_vs_control": 2.4,
+                "roster_payroll_m": 60.0,
+                "roster_mean_fip": 3.7,
+                "prob_a_beats_control": 0.72,
+            },
+            {
+                "team_abbr": "COL",
+                "team_name": "Colorado Rockies",
+                "win_delta_a_vs_control": -0.5,
+                "roster_payroll_m": 55.0,
+                "roster_mean_fip": 4.9,
+                "prob_a_beats_control": 0.44,
+            },
+        ]
+    )
+    fig_tm = dash.make_team_replay_figure(team_df)
+    assert len(fig_tm.data) == 2

@@ -3,13 +3,15 @@
 Runs completely offline against cached Parquet artifacts in ``data/processed/``
 and automatically falls back to the compact committed ``data/demo/`` snapshot
 so fresh clones and Streamlit Community Cloud launch immediately. Includes
-plain-English explainers, widget/column tooltips, a Baseball Glossary, MLB
-realism audit tables, multi-roster bootstrap checks, and AI-ready JSON exports.
+plain-English explainers, widget/column tooltips, payroll elasticity, a
+30-team MLB same-roster explorer, an automated evidence scorecard, a Baseball
+Glossary, and separated AI analyst opinion vs. simulation run logs.
 """
 
 from __future__ import annotations
 
 import json
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +21,11 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from outgetter.ai_interface import build_summary_brief
+from outgetter.ai_interface import (
+    build_evidence_review,
+    build_summary_brief,
+    build_teams_payload,
+)
 from outgetter.cohorts import (
     build_equal_payroll_staffs,
     build_talent_neutral_suite,
@@ -43,6 +49,7 @@ from outgetter.sim.engine import (
     simulate_suite,
     summarize_dataframe,
 )
+from outgetter.teams import build_team_staff_suite, list_mlb_teams
 
 STRATEGY_LABELS = {
     "control": "Control (5 SP + 8 RP)",
@@ -234,6 +241,55 @@ def make_daily_trace_figure(trace_df: pd.DataFrame) -> go.Figure:
     return fig
 
 
+def make_payroll_elasticity_figure(elast_df: pd.DataFrame) -> go.Figure:
+    """Build a payroll-tier chart comparing Treatment A minus Control win deltas."""
+    plot_df = elast_df.copy()
+    plot_df["Mode"] = plot_df["is_talent_neutral"].map(
+        {True: "Talent-Neutral (Equal Skill)", False: "Empirical (Real MLB Talent)"}
+    )
+    plot_df["Tier (%)"] = (plot_df["payroll_multiplier"] * 100.0).round(0).astype(int)
+    fig = px.line(
+        plot_df.sort_values("Tier (%)"),
+        x="Tier (%)",
+        y="win_delta_a_vs_control",
+        color="Mode",
+        markers=True,
+        title="Payroll Elasticity: Treatment A vs. Control Across Budgets (2025)",
+        labels={
+            "Tier (%)": "Payroll Tier (% of MLB Median)",
+            "win_delta_a_vs_control": "Win Delta (Treatment A - Control)",
+        },
+    )
+    fig.add_hline(y=0.0, line_dash="dash", line_color="gray")
+    fig.update_layout(height=360)
+    return fig
+
+
+def make_team_replay_figure(team_df: pd.DataFrame) -> go.Figure:
+    """Build a horizontal bar chart ranking all 30 MLB clubs in same-roster replay."""
+    plot_df = team_df.sort_values("win_delta_a_vs_control", ascending=True).copy()
+    plot_df["Direction"] = plot_df["win_delta_a_vs_control"].map(
+        lambda v: "Out-Getter Gains" if float(v) >= 0 else "Traditional Leads"
+    )
+    fig = px.bar(
+        plot_df,
+        x="win_delta_a_vs_control",
+        y="team_abbr",
+        color="Direction",
+        orientation="h",
+        color_discrete_map={"Out-Getter Gains": "#1f77b4", "Traditional Leads": "#d62728"},
+        hover_data=["team_name", "roster_payroll_m", "roster_mean_fip", "prob_a_beats_control"],
+        title="2025 30-Team Same-Roster Replay (Treatment A - Control Wins)",
+        labels={
+            "win_delta_a_vs_control": "Win Delta (Same 13 Pitchers)",
+            "team_abbr": "MLB Club",
+        },
+    )
+    fig.add_vline(x=0.0, line_dash="dash", line_color="gray")
+    fig.update_layout(height=680)
+    return fig
+
+
 def make_sensitivity_heatmap(
     sens_df: pd.DataFrame,
     grid_name: str,
@@ -358,6 +414,8 @@ traditional 5-starter rotation + 8 relievers, or 13 flexible multi-inning pitche
 - **Talent-Neutral vs. Empirical:** In real MLB, elite arms become starters and weaker arms
   become swingmen. *Talent-Neutral* gives all three staffs the same skill and base injury risk
   to test pure strategy; *Empirical* uses real MLB players' actual historical numbers.
+- **30-Team Explorer:** Replays every real MLB club's own top-13 pitchers so zero player swaps
+  are needed to compare deployment choices.
 
 Hover over any **`?`** icon or table header below for a plain-English explanation.
             """
@@ -365,25 +423,27 @@ Hover over any **`?`** icon or table header below for a plain-English explanatio
 
 
 def _render_ai_connect_expander() -> None:
-    with st.expander("Connect an AI Agent (CLI & Local API)", expanded=False):
+    with st.expander("Connect an AI Agent (CLI, OpenAPI & Local API)", expanded=False):
         st.markdown(
             """
 Any AI coding agent (Claude Code, Codex, Antigravity, OpenCode, Gemini CLI, or a local model)
-can inspect results, run bounded simulations, and read the run journal directly without scraping
-this UI. See `AGENTS.md` and `docs/AI_ADOPTION.md` in the repository for full schemas.
+can inspect results, run deterministic evidence checks, simulate any of the 30 MLB teams, and
+log its opinion directly into the journal. See `AGENTS.md` and `docs/AI_ADOPTION.md`.
 
 ```bash
-# Discover capabilities, parameter bounds, and glossary
+# Discover capabilities, OpenAPI schema, and glossary
 outgetter-ai describe --json
+outgetter-ai review --season all --json
+outgetter-ai teams --season 2025 --json
 
-# Pull the exact JSON brief shown on this page
-outgetter-ai summary --season 2025 --mode talent_neutral --json
+# Simulate one real MLB club (same 13 pitchers, same payroll)
+outgetter-ai team --team DET --season 2025 --n-seasons 150 --json
 
-# Run a bounded offline What-If simulation (logged to logs/run_journal.jsonl)
-outgetter-ai simulate --season 2025 --budget-5d 85 --side-session-cap 22 --n-seasons 150 --json
+# Log a structured AI analyst opinion into logs/run_journal.jsonl
+outgetter-ai note --actor my-agent --verdict APPROVE_WITH_CAVEATS --summary "..." --json
 
-# Or start the localhost-only HTTP JSON API (default 127.0.0.1:8765)
-outgetter-ai serve --host 127.0.0.1 --port 8765
+# Start the loopback-only HTTP API (OpenAPI 3.1, team replay, journal write)
+outgetter-api --host 127.0.0.1 --port 8765
 ```
             """
         )
@@ -402,8 +462,8 @@ def main() -> None:
     if is_demo:
         st.info(
             "Loaded compact committed demo snapshot (`data/demo/`). Run "
-            "`outgetter-sim --seasons 2022 2023 2024 2025 2026` locally for full "
-            "trial archives and interactive sandbox reruns."
+            "`outgetter-sim --lag-seed-season 2021 --seasons 2022 2023 2024 2025 2026` locally "
+            "for full trial archives and live sandbox/team reruns."
         )
 
     summary_df, outcomes_df = _load_summary_and_outcomes(data_dir, is_demo)
@@ -419,12 +479,22 @@ def main() -> None:
     trace_df = pd.read_parquet(trace_path) if trace_path.is_file() else pd.DataFrame()
     sens_path = data_dir / "sim_sensitivity_2025.parquet"
     sens_df = pd.read_parquet(sens_path) if sens_path.is_file() else pd.DataFrame()
+    elast_path = data_dir / "payroll_elasticity_2025.parquet"
+    elast_df = pd.read_parquet(elast_path) if elast_path.is_file() else pd.DataFrame()
+    teams_payload = build_teams_payload(season=2025, data_dir=data_dir)
+    replay_rows = teams_payload.get("replay_rows", [])
+    replay_df = (
+        pd.DataFrame(replay_rows)
+        if isinstance(replay_rows, list) and replay_rows
+        else pd.DataFrame()
+    )
 
-    tab_exec, tab_sandbox, tab_method = st.tabs(
+    tab_exec, tab_sandbox, tab_teams, tab_method = st.tabs(
         [
             "Executive Brief",
             "Interactive What-If Sandbox",
-            "Methodology, Realism Audit & Glossary",
+            "30-Team MLB Explorer",
+            "Methodology, Audit & AI Opinions",
         ]
     )
 
@@ -549,6 +619,10 @@ def main() -> None:
         if not trace_df.empty:
             st.plotly_chart(make_daily_trace_figure(trace_df), width="stretch")
             st.caption(CHART_EXPLAINERS["daily_trace"])
+
+        if not elast_df.empty:
+            st.plotly_chart(make_payroll_elasticity_figure(elast_df), width="stretch")
+            st.caption(CHART_EXPLAINERS["payroll_elasticity"])
 
     with tab_sandbox:
         st.subheader("Falsification Sensitivity Heatmaps (Talent-Neutral 2025)")
@@ -720,7 +794,133 @@ def main() -> None:
                 )
                 st.caption(CHART_EXPLAINERS["win_distribution"])
 
+    with tab_teams:
+        st.subheader("30-Team MLB Same-Roster Replay (2025)")
+        st.info(
+            "**Zero player swaps, zero payroll difference.** Each bar below replays one real MLB "
+            "team's own top-13 innings pitchers across its actual 162-game 2025 schedule, "
+            "comparing traditional deployment vs. a flexible Out-Getter pool."
+        )
+        if not replay_df.empty:
+            r_sum = teams_payload.get("replay_summary", {})
+            if isinstance(r_sum, dict) and r_sum:
+                c1, c2, c3 = st.columns(3)
+                c1.metric(
+                    "Clubs Gaining Wins",
+                    f"{r_sum.get('teams_gaining_wins', 0)} / {r_sum.get('teams_evaluated', 0)}",
+                )
+                c2.metric(
+                    "Mean Same-Roster ΔW", f"{float(r_sum.get('mean_win_delta', 0.0)):+.2f} W"
+                )
+                top_info = r_sum.get("max_gainer", {})
+                if isinstance(top_info, dict) and top_info:
+                    c3.metric(
+                        "Biggest Gainer",
+                        str(top_info.get("team_abbr", "")),
+                        f"{float(top_info.get('win_delta', 0.0)):+.2f} W",
+                    )
+            st.plotly_chart(make_team_replay_figure(replay_df), width="stretch")
+            st.caption(CHART_EXPLAINERS["team_replay"])
+            st.dataframe(replay_df.round(3), width="stretch", hide_index=True)
+        else:
+            st.warning(
+                "No pre-computed `team_replay_2025.parquet` found yet. Run `outgetter-sim` locally."
+            )
+
+        st.subheader("Single-Club Live Replay")
+        if is_demo:
+            st.info(
+                "Live single-club replay requires local `data/processed/` caches "
+                "(or use `outgetter-ai team --team DET --json` locally)."
+            )
+        else:
+            all_teams = list_mlb_teams()
+            labels = [f"{t['team_abbr']} — {t['team_name']}" for t in all_teams]
+            id_by_label = {
+                lbl: int(str(t["team_id"])) for lbl, t in zip(labels, all_teams, strict=True)
+            }
+            tc1, tc2 = st.columns([2, 1])
+            chosen_lbl = tc1.selectbox(
+                "MLB Club",
+                options=labels,
+                index=0,
+                help=WIDGET_TOOLTIPS["team_select"],
+            )
+            tm_trials = tc2.slider(
+                "Paired Seasons",
+                min_value=50,
+                max_value=250,
+                value=100,
+                step=25,
+                help=WIDGET_TOOLTIPS["team_trials"],
+            )
+            if st.button("Simulate Selected Club", type="primary"):
+                tid = id_by_label[chosen_lbl]
+                sched_25, enr_25, il_25 = load_season_inputs(2025, data_dir)
+                suite, meta = build_team_staff_suite(enr_25, team_id=tid, season=2025)
+                tm_dates = extract_team_schedule_dates(sched_25, team_id=tid)
+                cal_25 = load_calibration(data_dir / "empirical_calibration_2025.json", 2025)
+                tm_cfg = SimulationConfig.from_calibration(
+                    cal_25, seed=777 + tid, n_seasons=tm_trials
+                )
+                with st.spinner(f"Replaying {chosen_lbl} ({tm_trials} paired seasons)..."):
+                    tm_outs, tm_sums = simulate_suite(suite, tm_dates, tm_cfg, il_rates_df=il_25)
+                tm_table = build_comparison_table(summarize_dataframe(tm_sums))
+                pair_a = compute_paired_comparison(
+                    [o for o in tm_outs if o.strategy == "control"],
+                    [o for o in tm_outs if o.strategy == "treatment_a"],
+                )
+                st.success(
+                    build_plain_english_takeaway(
+                        tm_table,
+                        "Same-Roster Club Replay",
+                        f"2025 {chosen_lbl}",
+                        {"treatment_a_vs_control": asdict(pair_a)},
+                    )
+                )
+                st.dataframe(
+                    tm_table,
+                    width="stretch",
+                    hide_index=True,
+                    column_config=build_table_column_config(tm_table),
+                )
+                roster_data = meta.get("roster", [])
+                if isinstance(roster_data, list) and roster_data:
+                    st.caption("Top-13 Pitchers Used (Identical Across All Three Strategies)")
+                    st.dataframe(pd.DataFrame(roster_data), width="stretch", hide_index=True)
+
     with tab_method:
+        st.subheader("Automated Evidence Review Scorecard")
+        try:
+            review = build_evidence_review(season="all", data_dir=data_dir)
+            verdict = str(review["verdict"])
+            if verdict in ("SUPPORTED", "SUPPORTED_CONDITIONALLY"):
+                st.success(
+                    f"**Overall Verdict: `{verdict}`** (`data_source: {review['data_source']}`)"
+                )
+            else:
+                st.warning(
+                    f"**Overall Verdict: `{verdict}`** (`data_source: {review['data_source']}`)"
+                )
+            checks = review.get("checks", [])
+            if isinstance(checks, list) and checks:
+                st.dataframe(pd.DataFrame(checks), width="stretch", hide_index=True)
+            rc1, rc2 = st.columns(2)
+            with rc1:
+                st.markdown("**Supporting Evidence**")
+                sup_items = review.get("supporting_evidence", [])
+                if isinstance(sup_items, list):
+                    for item in sup_items:
+                        st.markdown(f"- {item}")
+            with rc2:
+                st.markdown("**Counter-Evidence & Risks**")
+                risk_items = review.get("counter_evidence_and_risks", [])
+                if isinstance(risk_items, list):
+                    for item in risk_items:
+                        st.markdown(f"- {item}")
+        except Exception as exc:
+            st.warning(f"Unable to compute automated evidence review: {exc}")
+
         st.subheader("Cohorts, TTO Math, Platoons, and Counterfactual Design")
         st.markdown(
             f"""
@@ -734,8 +934,10 @@ def main() -> None:
 - **Run Dispersion & Extra Innings:** Models inning scoring with an overdispersed Negative
   Binomial distribution (`var/mean = 2.25`, matching real MLB team game scoring variance)
   plus 10th-14th extra innings using MLB's RE24 automatic-runner multiplier (`2.15x`).
+- **Replacement Depth:** Uses `replacement_fip = 4.65`, calibrated against observed 2022–2026
+  MLB beyond-top-13 pitchers (`4.24–4.52` FIP).
 - **Causal IL Hazard & Date Clamping:** Reconstructs non-overlapping stints clamped to the
-  regular season and groups rates by prior-season (`t-1`) role to curb survivorship bias.
+  regular season and groups rates by prior-season (`t-1`) role (including 2021 lag seed for 2022).
 - **Salaries & Provenance:** Precedence is `--salary-csv` > public Spotrac pitcher-only
   contracts (`spotrac_public`, Unicode-normalized) > labeled market proxy
   (`estimated_market_model`).
@@ -758,8 +960,7 @@ def main() -> None:
                 "Tests whether the Treatment A minus Control difference repeats across multiple "
                 "random equal-payroll 13-man roster builds instead of one lucky draw."
             )
-            boot_df = pd.read_parquet(boot_path)
-            st.dataframe(boot_df, width="stretch", hide_index=True)
+            st.dataframe(pd.read_parquet(boot_path), width="stretch", hide_index=True)
 
         cal = load_calibration(data_dir / "empirical_calibration_2025.json", 2025)
         st.subheader("Empirical Statcast Calibration (2025)")
@@ -817,15 +1018,28 @@ def main() -> None:
         ]
         st.dataframe(pd.DataFrame(gloss_rows), width="stretch", hide_index=True)
 
-        st.subheader("Recent Run Journal")
-        j_entries = read_journal_entries(limit=10)
-        if j_entries:
-            st.dataframe(pd.DataFrame(j_entries), width="stretch", hide_index=True)
+        j_entries = read_journal_entries(limit=25)
+        opinion_rows = [e for e in j_entries if e.get("event_type") == "ai_opinion"]
+        run_rows = [e for e in j_entries if e.get("event_type") != "ai_opinion"]
+
+        st.subheader("AI Analyst Opinions")
+        if opinion_rows:
+            st.dataframe(pd.DataFrame(opinion_rows), width="stretch", hide_index=True)
         else:
             st.info(
-                "No local run-journal entries found yet (`logs/run_journal.jsonl`). Runs invoked "
-                "via `outgetter-sim`, `outgetter-ai simulate`, or `POST /api/v1/simulate` "
-                "automatically append structured audit entries here."
+                "No AI analyst opinions recorded locally yet. Log one via "
+                "`outgetter-ai note --actor <name> --verdict APPROVE_WITH_CAVEATS --summary '...'` "
+                "or `POST /api/v1/journal`."
+            )
+
+        st.subheader("Simulation Run Log")
+        if run_rows:
+            st.dataframe(pd.DataFrame(run_rows), width="stretch", hide_index=True)
+        else:
+            st.info(
+                "No local simulation run entries found yet (`logs/run_journal.jsonl`). Runs "
+                "invoked via `outgetter-sim`, `outgetter-ai simulate`, `outgetter-ai team`, or "
+                "the local HTTP API append structured entries here automatically."
             )
 
         st.subheader("Offline Parquet Cache Audit (DuckDB)")

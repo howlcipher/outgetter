@@ -29,18 +29,21 @@ from outgetter.data.statcast_calibration import load_calibration
 from outgetter.glossary import GLOSSARY
 from outgetter.journal import (
     JournalEntry,
+    append_ai_opinion,
     append_journal_entry,
     configure_logging,
     read_journal_entries,
 )
 from outgetter.sim.engine import (
     SimulationConfig,
+    compute_paired_comparison,
     extract_team_schedule_dates,
     load_season_inputs,
     simulate_suite,
 )
+from outgetter.teams import build_team_staff_suite, list_mlb_teams, resolve_team
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 DEFAULT_PROCESSED_DIR = Path("data/processed")
 DEFAULT_DEMO_DIR = Path("data/demo")
 
@@ -142,16 +145,28 @@ def build_capabilities_payload(
         "cli_commands": [
             "outgetter-ai describe --json",
             "outgetter-ai summary --season all --mode talent_neutral --json",
+            "outgetter-ai review --season all --json",
+            "outgetter-ai teams --season 2025 --json",
+            "outgetter-ai team --team DET --season 2025 --n-seasons 150 --json",
             "outgetter-ai simulate --season 2025 --budget-5d 85 --n-seasons 150 --json",
+            (
+                "outgetter-ai note --actor <agent> --verdict APPROVE_WITH_CAVEATS "
+                "--summary '...' --json"
+            ),
             "outgetter-ai journal --limit 20 --json",
             "outgetter-ai serve --host 127.0.0.1 --port 8765",
         ],
         "http_endpoints": [
             {"method": "GET", "path": "/health"},
+            {"method": "GET", "path": "/openapi.json"},
             {"method": "GET", "path": "/api/v1/capabilities"},
             {"method": "GET", "path": "/api/v1/brief?season=all&mode=talent_neutral"},
+            {"method": "GET", "path": "/api/v1/review?season=all"},
+            {"method": "GET", "path": "/api/v1/teams?season=2025"},
             {"method": "GET", "path": "/api/v1/journal?limit=20"},
+            {"method": "POST", "path": "/api/v1/journal"},
             {"method": "POST", "path": "/api/v1/simulate"},
+            {"method": "POST", "path": "/api/v1/team-simulate"},
         ],
         "parameter_bounds": PARAMETER_BOUNDS,
         "glossary": GLOSSARY,
@@ -387,6 +402,13 @@ def build_summary_brief(
         _summarize_bootstrap(pd.read_parquet(boot_path), is_tn) if boot_path.is_file() else {}
     )
 
+    elast_path = resolved_dir / "payroll_elasticity_2025.parquet"
+    elast_rows: list[dict[str, object]] = []
+    if elast_path.is_file():
+        edf = pd.read_parquet(elast_path)
+        edf = edf[edf["is_talent_neutral"] == is_tn]
+        elast_rows = [{str(k): v for k, v in rec.items()} for rec in edf.to_dict(orient="records")]
+
     sens_path = resolved_dir / "sim_sensitivity_2025.parquet"
     sens_bounds: dict[str, dict[str, float]] = {}
     if sens_path.is_file():
@@ -408,6 +430,7 @@ def build_summary_brief(
         "paired_comparisons": paired,
         "mlb_realism_audit": mlb_audit,
         "roster_bootstrap_summary": boot_summary,
+        "payroll_elasticity": elast_rows,
         "sensitivity_bounds": sens_bounds,
         "empirical_calibration": asdict(cal),
         "plain_english_summary": _format_plain_english_brief(
@@ -575,6 +598,367 @@ def run_ai_simulation(
     }
 
 
+def build_evidence_review(
+    season: int | str = "all",
+    data_dir: Path | None = None,
+    processed_dir: Path = DEFAULT_PROCESSED_DIR,
+    demo_dir: Path = DEFAULT_DEMO_DIR,
+) -> dict[str, object]:
+    """Run deterministic evidence checks producing a structured review scorecard."""
+    if data_dir is None:
+        resolved_dir, is_demo = resolve_runtime_data_dir(processed_dir, demo_dir)
+    else:
+        resolved_dir = data_dir
+        is_demo = resolved_dir.resolve() == demo_dir.resolve()
+
+    tn_brief = build_summary_brief(
+        season=season,
+        mode="talent_neutral",
+        data_dir=resolved_dir,
+        processed_dir=processed_dir,
+        demo_dir=demo_dir,
+    )
+    emp_brief = build_summary_brief(
+        season=season,
+        mode="empirical_cohorts",
+        data_dir=resolved_dir,
+        processed_dir=processed_dir,
+        demo_dir=demo_dir,
+    )
+
+    checks: list[dict[str, str]] = []
+    supporting: list[str] = []
+    risks: list[str] = []
+    next_exps: list[str] = []
+
+    # 1. MLB realism check.
+    audit_rows = tn_brief.get("mlb_realism_audit")
+    realism_pass = False
+    if isinstance(audit_rows, list) and audit_rows:
+        max_ex_err = max(abs(float(r["extra_inn_diff_vs_mlb"])) for r in audit_rows)
+        mean_ra_err = float(np.mean([abs(float(r["ra_diff_vs_mlb"])) for r in audit_rows]))
+        realism_pass = max_ex_err <= 10.0 and mean_ra_err <= 45.0
+        detail = (
+            f"Max extra-inning diff: {max_ex_err:.1f}/162 (target <=10); "
+            f"mean abs Team RA diff: {mean_ra_err:.1f} (target <=45)."
+        )
+        checks.append(
+            {
+                "name": "mlb_realism_check",
+                "status": "PASS" if realism_pass else "WARN",
+                "detail": detail,
+            }
+        )
+        if realism_pass:
+            supporting.append(detail)
+        else:
+            risks.append(detail)
+            next_exps.append("Retune league RA/ER or inning pitch dispersion against MLB totals.")
+    else:
+        checks.append(
+            {
+                "name": "mlb_realism_check",
+                "status": "WARN",
+                "detail": "calibration_audit_all_seasons.parquet not available.",
+            }
+        )
+
+    # 2. CRN statistical significance.
+    paired_tn = tn_brief.get("paired_comparisons")
+    pa_tn = paired_tn.get("treatment_a_vs_control") if isinstance(paired_tn, dict) else None
+    sig_pass = False
+    if isinstance(pa_tn, dict):
+        ci_lo = float(pa_tn["win_delta_ci95_low"])
+        prob_w = float(pa_tn["prob_treatment_wins"])
+        sig_pass = ci_lo > 0.0 and prob_w >= 0.65
+        detail = (
+            f"Talent-Neutral paired 95% CI low={ci_lo:+.2f} W, "
+            f"P(A beats Control)={prob_w * 100.0:.1f}%."
+        )
+        checks.append(
+            {
+                "name": "crn_statistical_significance",
+                "status": "PASS" if sig_pass else "WARN",
+                "detail": detail,
+            }
+        )
+        if sig_pass:
+            supporting.append(detail)
+        else:
+            risks.append(detail)
+    else:
+        checks.append(
+            {
+                "name": "crn_statistical_significance",
+                "status": "WARN",
+                "detail": "Paired CRN trial outcomes unavailable for this scope.",
+            }
+        )
+
+    # 3. Bootstrap sign consistency vs Empirical selection bias.
+    tn_boot = tn_brief.get("roster_bootstrap_summary")
+    emp_boot = emp_brief.get("roster_bootstrap_summary")
+    boot_pass = False
+    emp_bias = False
+    if isinstance(tn_boot, dict) and tn_boot:
+        share_tn = float(tn_boot["share_rosters_favoring_a"])
+        boot_pass = share_tn >= 0.85
+        share_emp = (
+            float(emp_boot["share_rosters_favoring_a"])
+            if isinstance(emp_boot, dict) and emp_boot
+            else 0.0
+        )
+        emp_bias = share_emp < 0.50
+        detail = (
+            f"TN positive on {share_tn * 100.0:.1f}% of {tn_boot['n_rosters']} rosters; "
+            f"Empirical positive on {share_emp * 100.0:.1f}%."
+        )
+        checks.append(
+            {
+                "name": "bootstrap_sign_consistency",
+                "status": "PASS" if boot_pass else "WARN",
+                "detail": detail,
+            }
+        )
+        if boot_pass:
+            supporting.append(detail)
+        if emp_bias:
+            risks.append(
+                "Empirical real-MLB swingmen trail starters on baseline FIP, "
+                "reversing the win delta unless starter-caliber arms are converted."
+            )
+            next_exps.append(
+                "Test hybrid conversion converting 2-3 young starters into multi-inning arms."
+            )
+    else:
+        checks.append(
+            {
+                "name": "bootstrap_sign_consistency",
+                "status": "WARN",
+                "detail": "roster_bootstrap_2025.parquet not available.",
+            }
+        )
+
+    # 4. Sensitivity falsification check.
+    sens_path = resolved_dir / "sim_sensitivity_2025.parquet"
+    sens_pass = False
+    if sens_path.is_file():
+        sdf = pd.read_parquet(sens_path)
+        bt = sdf[sdf["grid_name"] == "budget_vs_tto"]
+        if not bt.empty:
+            by_tto = bt.groupby("param_y")["win_delta_a_vs_control"].mean().sort_index()
+            vals = by_tto.to_list()
+            monotonic = all(vals[i] <= vals[i + 1] + 0.25 for i in range(len(vals) - 1))
+            sens_pass = monotonic and float(bt["win_delta_a_vs_control"].max()) > 0.0
+            detail = (
+                f"budget_vs_tto spans {float(bt['win_delta_a_vs_control'].min()):+.2f} to "
+                f"{float(bt['win_delta_a_vs_control'].max()):+.2f} W; monotonic={monotonic}."
+            )
+            checks.append(
+                {
+                    "name": "sensitivity_falsification_check",
+                    "status": "PASS" if sens_pass else "WARN",
+                    "detail": detail,
+                }
+            )
+            if sens_pass:
+                supporting.append(detail)
+            else:
+                risks.append(detail)
+    else:
+        checks.append(
+            {
+                "name": "sensitivity_falsification_check",
+                "status": "WARN",
+                "detail": "sim_sensitivity_2025.parquet not available.",
+            }
+        )
+
+    # 5. 30-team same-roster breadth check.
+    replay_path = resolved_dir / "team_replay_2025.parquet"
+    if replay_path.is_file():
+        rdf = pd.read_parquet(replay_path)
+        share_pos = float((rdf["win_delta_a_vs_control"] > 0.0).mean()) if not rdf.empty else 0.0
+        mean_d = float(rdf["win_delta_a_vs_control"].mean()) if not rdf.empty else 0.0
+        replay_pass = share_pos >= 0.70
+        detail = (
+            f"Same-roster 2025 replay favors Out-Getters on {share_pos * 100.0:.1f}% of "
+            f"{len(rdf)} MLB clubs (mean {mean_d:+.2f} W)."
+        )
+        checks.append(
+            {
+                "name": "league_team_replay_breadth",
+                "status": "PASS" if replay_pass else "WARN",
+                "detail": detail,
+            }
+        )
+        if replay_pass:
+            supporting.append(detail)
+        else:
+            risks.append(detail)
+    else:
+        checks.append(
+            {
+                "name": "league_team_replay_breadth",
+                "status": "WARN",
+                "detail": "team_replay_2025.parquet not available.",
+            }
+        )
+
+    if sig_pass and boot_pass and realism_pass:
+        verdict = "SUPPORTED_CONDITIONALLY" if emp_bias else "SUPPORTED"
+    elif not sig_pass and not boot_pass:
+        verdict = "FALSIFIED"
+    else:
+        verdict = "INCONCLUSIVE"
+
+    if not next_exps:
+        next_exps.append("Evaluate roster-specific deployment via POST /api/v1/team-simulate.")
+
+    return {
+        "schema": "outgetter.review/v1",
+        "scope": str(tn_brief["scope"]),
+        "data_source": "demo" if is_demo else "processed",
+        "verdict": verdict,
+        "checks": checks,
+        "supporting_evidence": supporting,
+        "counter_evidence_and_risks": risks,
+        "recommended_next_experiments": next_exps,
+    }
+
+
+def build_teams_payload(
+    season: int = 2025,
+    data_dir: Path | None = None,
+    processed_dir: Path = DEFAULT_PROCESSED_DIR,
+    demo_dir: Path = DEFAULT_DEMO_DIR,
+) -> dict[str, object]:
+    """Return canonical 30-team MLB list and cached same-roster replay summary."""
+    if data_dir is None:
+        resolved_dir, is_demo = resolve_runtime_data_dir(processed_dir, demo_dir)
+    else:
+        resolved_dir = data_dir
+        is_demo = resolved_dir.resolve() == demo_dir.resolve()
+
+    replay_path = resolved_dir / f"team_replay_{season}.parquet"
+    replay_rows: list[dict[str, object]] = []
+    summary_stats: dict[str, object] = {}
+    if replay_path.is_file():
+        rdf = pd.read_parquet(replay_path).sort_values("win_delta_a_vs_control", ascending=False)
+        replay_rows = [{str(k): v for k, v in rec.items()} for rec in rdf.to_dict(orient="records")]
+        if not rdf.empty:
+            top = rdf.iloc[0]
+            bot = rdf.iloc[-1]
+            summary_stats = {
+                "teams_evaluated": int(len(rdf)),
+                "teams_gaining_wins": int((rdf["win_delta_a_vs_control"] > 0.0).sum()),
+                "mean_win_delta": round(float(rdf["win_delta_a_vs_control"].mean()), 3),
+                "max_gainer": {
+                    "team_abbr": str(top["team_abbr"]),
+                    "win_delta": round(float(top["win_delta_a_vs_control"]), 3),
+                },
+                "min_gainer": {
+                    "team_abbr": str(bot["team_abbr"]),
+                    "win_delta": round(float(bot["win_delta_a_vs_control"]), 3),
+                },
+            }
+    return {
+        "schema": "outgetter.teams/v1",
+        "season": int(season),
+        "data_source": "demo" if is_demo else "processed",
+        "teams": list_mlb_teams(),
+        "replay_available": len(replay_rows) > 0,
+        "replay_summary": summary_stats,
+        "replay_rows": replay_rows,
+    }
+
+
+def run_team_simulation(
+    params: dict[str, Any],
+    processed_dir: Path = DEFAULT_PROCESSED_DIR,
+    journal_path: Path | None = None,
+    actor: str = "ai_cli",
+) -> dict[str, object]:
+    """Simulate a single MLB club's real top-13 roster under all 3 deployment modes."""
+    raw_team = params.get("team", "")
+    tid, abbr, name = resolve_team(raw_team)
+
+    sim_like = dict(params)
+    sim_like.pop("team", None)
+    clean = _validate_sim_params(sim_like, processed_dir)
+    season = int(clean["season"])
+    t0 = time.perf_counter()
+
+    sched_df, enriched_df, il_rates_df = load_season_inputs(season, processed_dir)
+    suite, meta = build_team_staff_suite(
+        enriched_df,
+        team_id=tid,
+        season=season,
+        hybrid_closer_count=int(clean["hybrid_closer_count"]),
+    )
+    team_dates = extract_team_schedule_dates(sched_df, team_id=tid)
+    cal = load_calibration(processed_dir / f"empirical_calibration_{season}.json", season)
+    ss_cap = int(clean["live_side_session_max_pitches"])
+    cfg = SimulationConfig.from_calibration(
+        cal,
+        seed=int(clean["seed"]),
+        n_seasons=int(clean["n_seasons"]),
+        rolling_3day_max_pitches=int(clean["rolling_3day_max_pitches"]),
+        rolling_5day_max_pitches=int(clean["rolling_5day_max_pitches"]),
+        enable_live_side_sessions=ss_cap > 0,
+        live_side_session_max_pitches=ss_cap,
+        live_side_session_next_day_max_pitches=ss_cap,
+        hybrid_closer_count=int(clean["hybrid_closer_count"]),
+        run_dispersion_vm=float(clean["run_dispersion_vm"]),
+        enable_platoon_matching=bool(clean["enable_platoon_matching"]),
+        enable_extra_innings=bool(clean["enable_extra_innings"]),
+    )
+    outs, sums = simulate_suite(suite, team_dates, cfg, il_rates_df=il_rates_df)
+    ctrl_o = [o for o in outs if o.strategy == "control"]
+    ta_o = [o for o in outs if o.strategy == "treatment_a"]
+    tb_o = [o for o in outs if o.strategy == "treatment_b"]
+    pair_a = asdict(compute_paired_comparison(ctrl_o, ta_o))
+    pair_b = asdict(compute_paired_comparison(ctrl_o, tb_o))
+    summaries_map = {s.strategy: asdict(s) for s in sums}
+    paired_dict = {"treatment_a_vs_control": pair_a, "treatment_b_vs_control": pair_b}
+    elapsed = round(time.perf_counter() - t0, 3)
+
+    entry = JournalEntry(
+        event_type="team_simulation",
+        actor=actor,
+        season=str(season),
+        mode=f"team_replay:{abbr}",
+        data_source="processed",
+        params={"team": abbr, "team_id": tid, **{k: v for k, v in clean.items() if k != "notes"}},
+        metrics={
+            "control_wins": round(float(summaries_map["control"]["pythag_wins_mean"]), 2),
+            "treatment_a_wins": round(float(summaries_map["treatment_a"]["pythag_wins_mean"]), 2),
+            "win_delta_a_vs_control": pair_a["win_delta_mean"],
+            "prob_a_beats_control": pair_a["prob_treatment_wins"],
+        },
+        notes=str(clean["notes"]),
+        elapsed_seconds=elapsed,
+    )
+    written_path = append_journal_entry(entry, path=journal_path)
+    return {
+        "schema": "outgetter.team_simulation/v1",
+        "team": {"team_id": tid, "team_abbr": abbr, "team_name": name, "season": season},
+        "roster_payroll_usd": meta["roster_payroll_usd"],
+        "roster_mean_fip": meta["roster_mean_fip"],
+        "roster": meta["roster"],
+        "inputs": clean,
+        "summaries": summaries_map,
+        "paired_comparisons": paired_dict,
+        "plain_english_summary": _format_plain_english_brief(
+            f"{season} {name} (same 13 pitchers)", "same_roster", summaries_map, paired_dict
+        ),
+        "caveats": DEFAULT_CAVEATS,
+        "elapsed_seconds": elapsed,
+        "journal_logged": True,
+        "journal_path": str(written_path),
+    }
+
+
 def _emit(payload: dict[str, object], as_json: bool) -> None:
     if as_json:
         print(json.dumps(payload, indent=2, sort_keys=True))
@@ -631,6 +1015,43 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_jrn.add_argument("--journal-path", type=Path, default=None)
     p_jrn.add_argument("--json", action="store_true")
 
+    p_rev = sub.add_parser("review", help="Run deterministic evidence scorecard review.")
+    p_rev.add_argument("--season", default="all")
+    p_rev.add_argument("--processed-dir", type=Path, default=DEFAULT_PROCESSED_DIR)
+    p_rev.add_argument("--demo-dir", type=Path, default=DEFAULT_DEMO_DIR)
+    p_rev.add_argument("--json", action="store_true")
+
+    p_tms = sub.add_parser("teams", help="List all 30 MLB teams and cached replay summary.")
+    p_tms.add_argument("--season", type=int, default=2025)
+    p_tms.add_argument("--processed-dir", type=Path, default=DEFAULT_PROCESSED_DIR)
+    p_tms.add_argument("--demo-dir", type=Path, default=DEFAULT_DEMO_DIR)
+    p_tms.add_argument("--json", action="store_true")
+
+    p_tm = sub.add_parser("team", help="Run same-roster simulation for one MLB club.")
+    p_tm.add_argument("--team", required=True)
+    p_tm.add_argument("--season", type=int, default=2025)
+    p_tm.add_argument("--budget-5d", type=int, default=85)
+    p_tm.add_argument("--budget-3d", type=int, default=45)
+    p_tm.add_argument("--side-session-cap", type=int, default=22)
+    p_tm.add_argument("--hybrid-closers", type=int, default=2)
+    p_tm.add_argument("--n-seasons", type=int, default=150)
+    p_tm.add_argument("--seed", type=int, default=777)
+    p_tm.add_argument("--note", default="")
+    p_tm.add_argument("--processed-dir", type=Path, default=DEFAULT_PROCESSED_DIR)
+    p_tm.add_argument("--journal-path", type=Path, default=None)
+    p_tm.add_argument("--json", action="store_true")
+
+    p_note = sub.add_parser("note", help="Append a structured AI analyst opinion to journal.")
+    p_note.add_argument("--actor", required=True)
+    p_note.add_argument("--verdict", required=True)
+    p_note.add_argument("--summary", required=True)
+    p_note.add_argument("--season", default="all")
+    p_note.add_argument("--mode", default="talent_neutral")
+    p_note.add_argument("--caveat", action="append", default=[])
+    p_note.add_argument("--next-experiment", default="")
+    p_note.add_argument("--journal-path", type=Path, default=None)
+    p_note.add_argument("--json", action="store_true")
+
     p_srv = sub.add_parser("serve", help="Run localhost-only JSON HTTP API server.")
     p_srv.add_argument("--host", default="127.0.0.1")
     p_srv.add_argument("--port", type=int, default=8765)
@@ -682,7 +1103,59 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "journal":
         entries = read_journal_entries(path=args.journal_path, limit=args.limit)
         payload = {"schema": "outgetter.journal/v1", "entries": entries}
-        _emit(payload, as_json=True if args.json else True)
+        _emit(payload, as_json=True)
+        return 0
+    if args.command == "review":
+        payload = build_evidence_review(
+            season=args.season, processed_dir=args.processed_dir, demo_dir=args.demo_dir
+        )
+        _emit(payload, as_json=True)
+        return 0
+    if args.command == "teams":
+        payload = build_teams_payload(
+            season=args.season, processed_dir=args.processed_dir, demo_dir=args.demo_dir
+        )
+        _emit(payload, as_json=True)
+        return 0
+    if args.command == "team":
+        tm_params: dict[str, Any] = {
+            "team": args.team,
+            "season": args.season,
+            "rolling_5day_max_pitches": args.budget_5d,
+            "rolling_3day_max_pitches": args.budget_3d,
+            "live_side_session_max_pitches": args.side_session_cap,
+            "hybrid_closer_count": args.hybrid_closers,
+            "n_seasons": args.n_seasons,
+            "seed": args.seed,
+            "notes": args.note,
+        }
+        payload = run_team_simulation(
+            tm_params,
+            processed_dir=args.processed_dir,
+            journal_path=args.journal_path,
+            actor="ai_cli",
+        )
+        _emit(payload, as_json=args.json)
+        return 0
+    if args.command == "note":
+        entry, wpath = append_ai_opinion(
+            actor=args.actor,
+            verdict=args.verdict,
+            summary=args.summary,
+            season=args.season,
+            mode=args.mode,
+            caveats_noted=args.caveat,
+            recommended_next_experiment=args.next_experiment,
+            path=args.journal_path,
+        )
+        _emit(
+            {
+                "schema": "outgetter.journal_write/v1",
+                "entry": asdict(entry),
+                "journal_path": str(wpath),
+            },
+            as_json=True,
+        )
         return 0
     if args.command == "serve":
         from outgetter.api import create_api_server

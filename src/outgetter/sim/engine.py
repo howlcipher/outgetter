@@ -78,7 +78,7 @@ class SimulationConfig:
     league_runs_per_game: float = 4.45
     ra_per_er: float = 1.09
     pythag_exponent: float = 1.83
-    replacement_fip: float = 5.20
+    replacement_fip: float = 4.65
     enable_live_side_sessions: bool = True
     enable_il_injuries: bool = True
 
@@ -230,10 +230,8 @@ class _FastArmState:
                 self.recent_max_inn = self.recent_max_inn[keep:]
                 self.recent_is_ss = self.recent_is_ss[keep:]
 
-    def availability(self, day_ord: int) -> tuple[bool, int, bool, bool]:
-        """Return ``(available, max_pitches, live_ss_eligible, is_post_ss_window)``."""
-        if day_ord < self.il_return_day:
-            return (False, 0, False, False)
+    def availability_with_load(self, day_ord: int) -> tuple[bool, int, bool, bool, int]:
+        """Return ``(available, max_pitches, live_ss_elig, is_post_ss, load_5d)``."""
         self._prune(day_ord)
         pol = self.policy
         days = self.recent_days
@@ -242,8 +240,22 @@ class _FastArmState:
         is_ss = self.recent_is_ss
 
         n = len(days)
+        w4_start = day_ord - 4
+        if day_ord < self.il_return_day:
+            load_il = 0
+            for i in range(n - 1, -1, -1):
+                if days[i] < w4_start:
+                    break
+                load_il += pitches[i]
+            return (False, 0, False, False, load_il)
+
         if n > 0 and days[-1] == day_ord:
-            return (False, 0, False, False)
+            load_same = 0
+            for i in range(n - 1, -1, -1):
+                if days[i] < w4_start:
+                    break
+                load_same += pitches[i]
+            return (False, 0, False, False, load_same)
 
         consec = 0
         cursor = day_ord - 1
@@ -252,8 +264,6 @@ class _FastArmState:
             consec += 1
             cursor -= 1
             idx -= 1
-        if consec >= pol.max_consecutive_days:
-            return (False, 0, False, False)
 
         load_2 = 0
         load_4 = 0
@@ -261,9 +271,9 @@ class _FastArmState:
         has_yest = False
         two_ago_count = 0
         two_ago_ss = False
+        has_hs = False
         hs_start = day_ord - pol.high_stress_rest_days
         w2_start = day_ord - 2
-        w4_start = day_ord - 4
         yest = day_ord - 1
         for i in range(n - 1, -1, -1):
             d = days[i]
@@ -273,7 +283,7 @@ class _FastArmState:
             load_4 += p
             if pol.high_stress_rest_days > 0 and hs_start <= d < day_ord:
                 if max_inns[i] >= pol.high_stress_inning_pitches:
-                    return (False, 0, False, False)
+                    has_hs = True
             if d >= w2_start:
                 load_2 += p
                 if d == yest:
@@ -283,9 +293,12 @@ class _FastArmState:
                     two_ago_count += 1
                     two_ago_ss = is_ss[i]
 
+        if consec >= pol.max_consecutive_days or has_hs:
+            return (False, 0, False, False, load_4)
+
         rem_5 = pol.rolling_5day_max_pitches - load_4
         if rem_5 < pol.min_available_pitches:
-            return (False, 0, False, False)
+            return (False, 0, False, False, load_4)
 
         is_post_ss = False
         if load_2 == 0:
@@ -299,18 +312,23 @@ class _FastArmState:
         else:
             rem_3 = pol.rolling_3day_max_pitches - load_2
             if rem_3 < pol.min_available_pitches:
-                return (False, 0, False, False)
+                return (False, 0, False, False, load_4)
             budget = min(pol.max_single_outing_pitches, rem_3, rem_5)
 
         if budget < pol.min_available_pitches:
-            return (False, 0, False, False)
+            return (False, 0, False, False, load_4)
 
         ss_elig = (
             pol.live_side_session_max_pitches > 0
             and load_2 == 0
             and load_4 <= pol.live_side_session_max_pitches
         )
-        return (True, budget, ss_elig, is_post_ss)
+        return (True, budget, ss_elig, is_post_ss, load_4)
+
+    def availability(self, day_ord: int) -> tuple[bool, int, bool, bool]:
+        """Return ``(available, max_pitches, live_ss_eligible, is_post_ss_window)``."""
+        ok, budget, ss_elig, is_post_ss, _ = self.availability_with_load(day_ord)
+        return (ok, budget, ss_elig, is_post_ss)
 
     def record(self, day_ord: int, total_pitches: int, max_inn_pitches: int, is_ss: bool) -> None:
         self.last_day = day_ord
@@ -502,9 +520,15 @@ def _run_one_season(
         rau_row = ra_u_grid[g_idx]
         pkt_row = pocket_u_grid[g_idx]
 
-        healthy_arms = sum(1 for a in arms if day_ord >= a.il_return_day)
-        avail_arms = sum(1 for a in arms if a.availability(day_ord)[0])
-        team_5d_load = sum(a.load_5day(day_ord) for a in arms)
+        day_avail = [a.availability_with_load(day_ord) for a in arms]
+        day_rest = [a.days_rest(day_ord) for a in arms]
+        healthy_arms = 0
+        avail_arms = 0
+        team_5d_load = 0
+        if capture_trace:
+            healthy_arms = sum(1 for a in arms if day_ord >= a.il_return_day)
+            avail_arms = sum(1 for av in day_avail if av[0])
+            team_5d_load = sum(av[4] for av in day_avail)
         daily_aaa = 0
         daily_ss = 0
 
@@ -517,29 +541,30 @@ def _run_one_season(
             candidates: list[int],
             prefer_fip: bool = False,
             pocket_hand: str = "R",
-            d: int = day_ord,
             usage: dict[int, list[int]] = game_usage,
+            avail_cache: list[tuple[bool, int, bool, bool, int]] = day_avail,
+            rest_cache: list[int] = day_rest,
         ) -> int | None:
             best_i: int | None = None
             best_key: tuple[float, float, float] | None = None
             for i in candidates:
                 if i in usage:
                     continue
-                ok, max_p, _, is_post_ss = arms[i].availability(d)
+                ok, max_p, _, is_post_ss, load_5 = avail_cache[i]
                 if not ok or max_p < 12:
                     continue
                 platoon_bonus = -0.25 if (use_platoon and hands[i] == pocket_hand) else 0.0
                 if prefer_fip:
                     key = (
                         fips[i] + platoon_bonus,
-                        float(arms[i].load_5day(d)),
-                        -float(arms[i].days_rest(d)),
+                        float(load_5),
+                        -float(rest_cache[i]),
                     )
                 else:
                     post_bonus = 0.0 if is_post_ss else 1.0
                     key = (
                         post_bonus,
-                        float(arms[i].load_5day(d)) - arms[i].days_rest(d) * 5.0,
+                        float(load_5) - rest_cache[i] * 5.0,
                         fips[i] + platoon_bonus,
                     )
                 if best_key is None or key < best_key:
@@ -559,7 +584,7 @@ def _run_one_season(
             if starters_idx:
                 cand = starters_idx[rotation_ptr % len(starters_idx)]
                 rotation_ptr += 1
-                ok, max_p, _, _ = arms[cand].availability(day_ord)
+                ok, max_p, _, _, _ = day_avail[cand]
                 if ok:
                     current_idx = cand
                     current_budget = min(max_p, 100)
@@ -570,9 +595,8 @@ def _run_one_season(
             pool = outgetters_idx if outgetters_idx else list(range(n_pitchers))
             picked = _pick_best(pool, prefer_fip=False, pocket_hand=inn1_hand)
             if picked is not None:
-                _, max_p, _, _ = arms[picked].availability(day_ord)
                 current_idx = picked
-                current_budget = min(max_p, 60)
+                current_budget = min(day_avail[picked][1], 60)
             else:
                 current_idx = -1
                 current_budget = 85
@@ -648,8 +672,7 @@ def _run_one_season(
                             middle_idx, prefer_fip=False, pocket_hand=pocket_hand
                         ) or _pick_best(setup_idx, prefer_fip=False, pocket_hand=pocket_hand)
                     if current_idx is not None:
-                        _, max_p, _, _ = arms[current_idx].availability(day_ord)
-                        current_budget = min(max_p, 32)
+                        current_budget = min(day_avail[current_idx][1], 32)
                     else:
                         current_idx = -1
                         current_budget = 60
@@ -658,9 +681,8 @@ def _run_one_season(
                         closers_idx, prefer_fip=True, pocket_hand=pocket_hand
                     ) or _pick_best(outgetters_idx, prefer_fip=True, pocket_hand=pocket_hand)
                     if picked is not None:
-                        _, max_p, _, _ = arms[picked].availability(day_ord)
                         current_idx = picked
-                        current_budget = min(max_p, 32)
+                        current_budget = min(day_avail[picked][1], 32)
                     else:
                         current_idx = -1
                         current_budget = 60
@@ -669,16 +691,15 @@ def _run_one_season(
                     if is_hl:
                         picked = _pick_best(pool, prefer_fip=True, pocket_hand=pocket_hand)
                         if picked is not None:
-                            _, max_p, _, _ = arms[picked].availability(day_ord)
                             current_idx = picked
-                            current_budget = min(max_p, 40)
+                            current_budget = min(day_avail[picked][1], 40)
                     else:
                         ss_picked: int | None = None
                         if enable_ss and inn >= 6:
                             for i in pool:
                                 if i in game_usage:
                                     continue
-                                ok, max_p, ss_elig, _ = arms[i].availability(day_ord)
+                                ok, max_p, ss_elig, _, _ = day_avail[i]
                                 if ok and ss_elig and max_p >= ss_max:
                                     ss_picked = i
                                     break
@@ -689,9 +710,8 @@ def _run_one_season(
                         else:
                             picked = _pick_best(pool, prefer_fip=False, pocket_hand=pocket_hand)
                             if picked is not None:
-                                _, max_p, _, _ = arms[picked].availability(day_ord)
                                 current_idx = picked
-                                current_budget = min(max_p, 60)
+                                current_budget = min(day_avail[picked][1], 60)
                     if current_idx is None:
                         current_idx = -1
                         current_budget = 60

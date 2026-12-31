@@ -183,6 +183,43 @@ GLOSSARY: dict[str, dict[str, str]] = {
             "Prevents overconfidence by making model sensitivity immediately visible."
         ),
     },
+    "30-Team Real Roster Replay": {
+        "term": "30-Team Real Roster Replay",
+        "short": "Tests each MLB club's exact top-13 pitchers under both deployment formats.",
+        "plain_english": (
+            "Takes one real team's top 13 innings pitchers and simulates their actual 162-game "
+            "schedule twice: once in a traditional 5-starter + 8-reliever setup and once as a "
+            "flexible Out-Getter pool. Zero player swaps and zero payroll difference."
+        ),
+        "why_it_matters": (
+            "Shows how much strategy alone could help specific front offices with the pitchers "
+            "already on their roster."
+        ),
+    },
+    "Payroll Elasticity": {
+        "term": "Payroll Elasticity",
+        "short": "Checks how strategy win deltas shift from low (65%) to high (150%) payrolls.",
+        "plain_english": (
+            "Re-runs equal-payroll comparisons across small-market, median, and big-market "
+            "budgets to see whether the pool works better for budget teams or high spenders."
+        ),
+        "why_it_matters": (
+            "Small-market clubs often lack deep rotations, so testing payroll tiers reveals "
+            "where flexibility pays off most."
+        ),
+    },
+    "Evidence Scorecard & AI Opinions": {
+        "term": "Evidence Scorecard & AI Opinions",
+        "short": "Automated quantitative checks separated from recorded AI analyst reviews.",
+        "plain_english": (
+            "Five deterministic checks audit realism, statistical confidence, bootstrap "
+            "consistency, sensitivity monotonicity, and 30-team breadth. External AI agents can "
+            "append signed opinions to the journal without overwriting simulation logs."
+        ),
+        "why_it_matters": (
+            "Keeps hard evidence cleanly separated from model commentary so humans can audit both."
+        ),
+    },
 }
 
 WIDGET_TOOLTIPS: dict[str, str] = {
@@ -227,6 +264,13 @@ WIDGET_TOOLTIPS: dict[str, str] = {
     "sb_tn": "Check to equalize FIP and base injury rates across all 3 staffs.",
     "sb_platoon": "Check to reward matching L/R pitcher handedness against 3-batter pockets.",
     "sb_extras": "Check to play 10th-14th extra innings with MLB's automatic runner on 2nd base.",
+    "team_select": (
+        "Pick any MLB club to inspect its actual top-13 pitchers and test the exact same "
+        "roster under traditional vs. Out-Getter deployment."
+    ),
+    "team_trials": (
+        "Number of paired 162-game seasons to run for the selected club in the live replay."
+    ),
 }
 
 COLUMN_TOOLTIPS: dict[str, str] = {
@@ -268,5 +312,13 @@ CHART_EXPLAINERS: dict[str, str] = {
     "heatmap_ss_stress": (
         "How to read: Tests whether live side-sessions (left-to-right, 0 = off) and the "
         "high-stress inning rest trigger (top-to-bottom) meaningfully alter Treatment A's lead."
+    ),
+    "payroll_elasticity": (
+        "How to read: Each line tracks Treatment A minus Control wins from small-market (65%) "
+        "to big-market (150%) budgets. Above 0.0 favors the Out-Getter pool."
+    ),
+    "team_replay": (
+        "How to read: Every bar replays one real MLB club's top-13 pitchers on its actual "
+        "162-game schedule. Blue bars gain wins switching those exact arms to an Out-Getter pool."
     ),
 }

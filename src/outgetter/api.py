@@ -2,7 +2,8 @@
 
 Binds strictly to loopback addresses (``127.0.0.1``, ``localhost``, ``::1``)
 unless ``allow_remote=True`` is explicitly requested. Serves offline Parquet
-briefs, discovery metadata, journal logs, and bounded sandbox simulations.
+briefs, OpenAPI 3.1 discovery, evidence review scorecards, 30-team replays,
+writable AI opinion journal entries, and bounded sandbox simulations.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 from collections.abc import Sequence
+from dataclasses import asdict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,14 +21,113 @@ from urllib.parse import parse_qs, urlparse
 from outgetter.ai_interface import (
     DEFAULT_DEMO_DIR,
     DEFAULT_PROCESSED_DIR,
+    VERSION,
     build_capabilities_payload,
+    build_evidence_review,
     build_summary_brief,
+    build_teams_payload,
     run_ai_simulation,
+    run_team_simulation,
 )
-from outgetter.journal import configure_logging, read_journal_entries
+from outgetter.journal import (
+    VALID_OPINION_VERDICTS,
+    append_ai_opinion,
+    configure_logging,
+    read_journal_entries,
+)
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 MAX_BODY_BYTES = 65_536
+MAX_JOURNAL_BODY_BYTES = 16_384
+
+
+def build_openapi_spec() -> dict[str, object]:
+    """Return an OpenAPI 3.1.0 specification describing the local HTTP API."""
+    return {
+        "openapi": "3.1.0",
+        "info": {
+            "title": "outgetter Local AI API",
+            "version": VERSION,
+            "description": (
+                "Offline loopback-only API exposing MLB pitching-staff Monte Carlo briefs, "
+                "evidence review scorecards, 30-team same-roster replays, bounded simulations, "
+                "and a writable AI analyst opinion journal."
+            ),
+        },
+        "paths": {
+            "/health": {"get": {"summary": "Readiness and active data source"}},
+            "/openapi.json": {"get": {"summary": "OpenAPI 3.1.0 specification"}},
+            "/api/v1/capabilities": {
+                "get": {"summary": "Schemas, parameter bounds, glossary, and guardrails"}
+            },
+            "/api/v1/brief": {
+                "get": {
+                    "summary": "Summary brief with paired CIs, realism audit, and bootstrap",
+                    "parameters": [
+                        {"name": "season", "in": "query", "schema": {"type": "string"}},
+                        {"name": "mode", "in": "query", "schema": {"type": "string"}},
+                    ],
+                }
+            },
+            "/api/v1/review": {
+                "get": {
+                    "summary": "Deterministic 5-check evidence review scorecard",
+                    "parameters": [{"name": "season", "in": "query", "schema": {"type": "string"}}],
+                }
+            },
+            "/api/v1/teams": {
+                "get": {
+                    "summary": "30 MLB clubs and cached same-roster replay summary",
+                    "parameters": [
+                        {"name": "season", "in": "query", "schema": {"type": "integer"}}
+                    ],
+                }
+            },
+            "/api/v1/journal": {
+                "get": {
+                    "summary": "Read newest JSONL run-journal and AI opinion entries",
+                    "parameters": [{"name": "limit", "in": "query", "schema": {"type": "integer"}}],
+                },
+                "post": {
+                    "summary": "Append a structured AI analyst opinion (max 16 KB)",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["actor", "verdict", "summary"],
+                                    "properties": {
+                                        "actor": {"type": "string"},
+                                        "verdict": {
+                                            "type": "string",
+                                            "enum": sorted(VALID_OPINION_VERDICTS),
+                                        },
+                                        "summary": {"type": "string"},
+                                        "season": {"type": "string"},
+                                        "mode": {"type": "string"},
+                                        "caveats_noted": {
+                                            "type": "array",
+                                            "items": {"type": "string"},
+                                        },
+                                        "recommended_next_experiment": {"type": "string"},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                },
+            },
+            "/api/v1/simulate": {
+                "post": {"summary": "Run bounded equal-payroll CRN simulation (max 64 KB)"}
+            },
+            "/api/v1/team-simulate": {
+                "post": {
+                    "summary": "Run same-roster simulation for one MLB club (max 64 KB)",
+                }
+            },
+        },
+    }
 
 
 class _OutgetterHTTPServer(ThreadingHTTPServer):
@@ -62,6 +163,40 @@ class _OutgetterHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _read_json_object(self, max_bytes: int) -> dict[str, Any] | None:
+        raw_len = self.headers.get("Content-Length", "0")
+        try:
+            length = int(raw_len)
+        except ValueError:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid Content-Length header", "code": "bad_request"},
+            )
+            return None
+        if length < 0 or length > max_bytes:
+            self._send_json(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                {"error": f"body exceeds {max_bytes} bytes", "code": "payload_too_large"},
+            )
+            return None
+
+        raw_body = self.rfile.read(length) if length > 0 else b"{}"
+        try:
+            params = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": f"invalid JSON payload: {exc}", "code": "invalid_json"},
+            )
+            return None
+        if not isinstance(params, dict):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "JSON body must be an object", "code": "invalid_json"},
+            )
+            return None
+        return params
+
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path
@@ -77,11 +212,15 @@ class _OutgetterHandler(BaseHTTPRequestHandler):
                     {
                         "status": "ok",
                         "schema_version": "v1",
+                        "version": VERSION,
                         "data_source": caps["data_source"],
                         "cached_seasons": caps["cached_seasons"],
                         "live_simulation_available": caps["live_simulation_available"],
                     },
                 )
+                return
+            if path == "/openapi.json":
+                self._send_json(HTTPStatus.OK, build_openapi_spec())
                 return
             if path == "/api/v1/capabilities":
                 self._send_json(
@@ -100,6 +239,28 @@ class _OutgetterHandler(BaseHTTPRequestHandler):
                     build_summary_brief(
                         season=season,
                         mode=mode,
+                        processed_dir=self.server.processed_dir,
+                        demo_dir=self.server.demo_dir,
+                    ),
+                )
+                return
+            if path == "/api/v1/review":
+                season = qs.get("season", ["all"])[0]
+                self._send_json(
+                    HTTPStatus.OK,
+                    build_evidence_review(
+                        season=season,
+                        processed_dir=self.server.processed_dir,
+                        demo_dir=self.server.demo_dir,
+                    ),
+                )
+                return
+            if path == "/api/v1/teams":
+                team_season = int(qs.get("season", ["2025"])[0])
+                self._send_json(
+                    HTTPStatus.OK,
+                    build_teams_payload(
+                        season=team_season,
                         processed_dir=self.server.processed_dir,
                         demo_dir=self.server.demo_dir,
                     ),
@@ -129,46 +290,58 @@ class _OutgetterHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
-        if parsed.path != "/api/v1/simulate":
+        if parsed.path not in ("/api/v1/simulate", "/api/v1/team-simulate", "/api/v1/journal"):
             self._send_json(
                 HTTPStatus.NOT_FOUND,
                 {"error": f"route not found: {parsed.path}", "code": "not_found"},
             )
             return
 
-        raw_len = self.headers.get("Content-Length", "0")
-        try:
-            length = int(raw_len)
-        except ValueError:
-            self._send_json(
-                HTTPStatus.BAD_REQUEST,
-                {"error": "invalid Content-Length header", "code": "bad_request"},
-            )
-            return
-        if length < 0 or length > MAX_BODY_BYTES:
-            self._send_json(
-                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                {"error": f"body exceeds {MAX_BODY_BYTES} bytes", "code": "payload_too_large"},
-            )
-            return
-
-        raw_body = self.rfile.read(length) if length > 0 else b"{}"
-        try:
-            params = json.loads(raw_body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            self._send_json(
-                HTTPStatus.BAD_REQUEST,
-                {"error": f"invalid JSON payload: {exc}", "code": "invalid_json"},
-            )
-            return
-        if not isinstance(params, dict):
-            self._send_json(
-                HTTPStatus.BAD_REQUEST,
-                {"error": "JSON body must be an object", "code": "invalid_json"},
-            )
+        limit = MAX_JOURNAL_BODY_BYTES if parsed.path == "/api/v1/journal" else MAX_BODY_BYTES
+        params = self._read_json_object(limit)
+        if params is None:
             return
 
         try:
+            if parsed.path == "/api/v1/journal":
+                caps = build_capabilities_payload(
+                    processed_dir=self.server.processed_dir,
+                    demo_dir=self.server.demo_dir,
+                )
+                caveats = params.get("caveats_noted")
+                if caveats is not None and not isinstance(caveats, list):
+                    raise ValueError("caveats_noted must be a list of strings")
+                entry, wpath = append_ai_opinion(
+                    actor=str(params.get("actor", "")),
+                    verdict=str(params.get("verdict", "")),
+                    summary=str(params.get("summary", "")),
+                    season=str(params.get("season", "all")),
+                    mode=str(params.get("mode", "talent_neutral")),
+                    data_source=str(caps["data_source"]),
+                    caveats_noted=caveats,
+                    recommended_next_experiment=str(params.get("recommended_next_experiment", "")),
+                    path=self.server.journal_path,
+                )
+                self._send_json(
+                    HTTPStatus.CREATED,
+                    {
+                        "schema": "outgetter.journal_write/v1",
+                        "entry": asdict(entry),
+                        "journal_path": str(wpath),
+                    },
+                )
+                return
+
+            if parsed.path == "/api/v1/team-simulate":
+                result = run_team_simulation(
+                    params,
+                    processed_dir=self.server.processed_dir,
+                    journal_path=self.server.journal_path,
+                    actor="ai_http_api",
+                )
+                self._send_json(HTTPStatus.OK, result)
+                return
+
             result = run_ai_simulation(
                 params,
                 processed_dir=self.server.processed_dir,

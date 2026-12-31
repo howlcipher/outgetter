@@ -1,6 +1,37 @@
 # Engineering & Research Journal — `outgetter`
 
-Chronological log of modeling milestones, calibration fixes, verified metrics, and known caveats across versions `v0.1` to `v0.2`. Local interactive runs append machine-readable entries (`outgetter.journal_entry/v1`) to gitignored `logs/run_journal.jsonl`.
+Chronological log of modeling milestones, calibration fixes, verified metrics, and known caveats across versions `v0.1` to `v0.3`. Local interactive runs append machine-readable entries (`outgetter.journal_entry/v1`) to gitignored `logs/run_journal.jsonl`.
+
+## Entry 4 — v0.3.0: Engine Speedup, 2021 Lag Seed, 30-Team Replay, Payroll Elasticity & Two-Way AI Loop (2026-12-30)
+
+### Changes Implemented
+- **Per-game availability caching (`src/outgetter/sim/engine.py`):** Added `_FastArmState.availability_with_load()` and cached `day_avail`/`day_rest` once per game instead of recomputing fatigue 6x per game, skipping trace counters when `capture_trace=False`. Pure 5-season simulation time dropped from `884.6s` to **`396.6s`** (**2.23x faster**), and interactive 25-season team replay runs in **`0.833s`**.
+- **40-man depth calibration & 2021 lag seed (`engine.py`, `run_baselines.py`):** Updated default `replacement_fip` from `5.20` to **`4.65`** (grounded in measured 2022–2026 MLB beyond-top-13 FIP of `4.24–4.52`) and added `--lag-seed-season 2021` (`909` pitchers cached) so **all five seasons (`2022–2026`)** now use true `prior_season_lagged` IL rates.
+- **30-team same-roster replay & payroll elasticity (`teams.py`, `audit.py`):** Added canonical 30-team MLB registry (`108`..`158`), `build_team_staff_suite` (exact same 13 players and payroll across all three strategies), `run_league_team_replay`, and `run_payroll_elasticity_sweep` (65%–150% payroll tiers).
+- **Two-way AI loop & OpenAPI 3.1 (`ai_interface.py`, `api.py`, `journal.py`):** Added deterministic 5-check `outgetter.review/v1` scorecard (`outgetter-ai review` / `GET /api/v1/review`), `outgetter-ai teams` / `team` (`GET /api/v1/teams`, `POST /api/v1/team-simulate`), `GET /openapi.json`, and writable AI analyst opinions (`outgetter-ai note` / `POST /api/v1/journal` -> `event_type="ai_opinion"`).
+- **4-tab Streamlit UX (`app/dashboard.py`, `glossary.py`):** Added Payroll Elasticity chart to Tab 1, dedicated **30-Team MLB Explorer** tab (30-club bar chart + 1-click live club simulation), Automated Evidence Scorecard, and separated **AI Analyst Opinions** vs. **Simulation Run Log** views.
+
+### Measured v0.2.0 vs. v0.3.0 Metrics (`2022–2026`, `n=1,000` per season & strategy)
+
+| Metric (5-Year Talent-Neutral Mean) | v0.2.0 (`rep_fip=5.20`, 2022 unlagged) | v0.3.0 (`rep_fip=4.65`, 2021 lag seed) | Real MLB 2022–2026 |
+| --- | :---: | :---: | :---: |
+| Control Runs Allowed / 162 | 762.81 | **742.81** | 693.9–747.7 |
+| Control Pythag Wins | 76.86 | **78.81** | — |
+| Treatment A Pythag Wins | 80.07 (+3.21) | **81.44 (+2.63)** | — |
+| Treatment B Pythag Wins | 79.28 (+2.42) | **80.94 (+2.13)** | — |
+| Control Extra Innings / 162 | 23.41 | **24.13** | 16.5–17.8 |
+| Pure 5-Season Sim Time (5 × 6,000 trials) | 884.6s | **396.6s (2.23x faster)** | — |
+
+### Automated Evidence Scorecard, 30-Team Replay & Payroll Elasticity Highlights
+- **Evidence Scorecard (`outgetter.review/v1`):** **`SUPPORTED_CONDITIONALLY`** (**5 / 5 `PASS`**):
+  - `mlb_realism_check`: `PASS` (max extra-inning diff `7.7/162`, mean abs Team RA diff `27.4`; `2025` Control TN is `725.4` vs. MLB `720.5`, `+4.9` runs).
+  - `crn_statistical_significance`: `PASS` (`95% CI low = +2.50 W`, `P(A beats Control) = 71.2%`).
+  - `bootstrap_sign_consistency`: `PASS` (TN positive on `100.0%` of 15 rosters; Empirical positive on `20.0%`).
+  - `sensitivity_falsification_check`: `PASS` (`budget_vs_tto` spans `+0.96` to `+4.21 W`, monotonic).
+  - `league_team_replay_breadth`: `PASS` (**29 of 30** real 2025 MLB rosters gain wins; mean **`+2.525 W`**, median **`+2.441 W`**).
+- **2025 30-Team Same-Roster Extrema:** Top gainers: `PIT` (`+4.74 W`), `STL` (`+4.40 W`), `MIN` (`+4.38 W`), `CLE` (`+4.08 W`), `HOU` (`+4.01 W`). Only club favoring traditional roles: `PHI` (`−0.45 W`, `$129.1M` top-heavy rotation).
+- **2025 Payroll Elasticity (65%–150% of median):** Talent-Neutral Treatment A beats Control across all 5 payroll tiers (`+1.57 W` at 65% to `+3.06 W` at 125%; `+2.06 W` at 150%), while Empirical cohorts remain negative across all 5 tiers (`−1.73` to `−8.46 W`).
+- **Demo bundle size:** `data/demo/` is `152K` across 11 files (`calibration_audit`, `roster_bootstrap`, `payroll_elasticity`, `team_replay`, `sensitivity`, `daily_trace`, `outcomes_sample`, `summary`, `il_compare`, `salary_coverage`, `empirical_calibration`).
 
 ## Entry 3 — v0.2.0: Realism Calibration, Normal-Viewer UX, and AI Interface (2026-12-30)
 
