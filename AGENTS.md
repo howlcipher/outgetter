@@ -1,10 +1,18 @@
 # AGENTS.md — AI Agent Guide for `outgetter`
 
-`outgetter` (`v0.3.0`) is a reproducible, offline-first MLB pitching-staff Monte Carlo simulator, 30-team same-roster explorer, and Streamlit dashboard. Any AI coding agent (Claude Code, Codex, Antigravity, OpenCode, Gemini CLI, or a local model) can inspect results, run deterministic evidence checks, simulate any MLB club, and append structured opinions to the journal without external API calls or credentials.
+`outgetter` (`v0.4.0`) is a reproducible, offline-first MLB pitching-staff Monte Carlo simulator, 30-team same-roster explorer, shareable GitHub Pages demo (<https://howlcipher.github.io/outgetter/>), and Streamlit dashboard. Any AI coding agent (Claude Code, Codex, Antigravity, OpenCode, Gemini CLI, or a local model) can fetch the public HTTPS JSON endpoints directly or run deterministic evidence checks locally without external API calls or credentials.
 
 ## Quickstart Commands
 
 ```bash
+# Public zero-install HTTPS JSON endpoints (GitHub Pages)
+curl -sSf https://howlcipher.github.io/outgetter/api/v1/review.json
+curl -sSf https://howlcipher.github.io/outgetter/api/v1/brief.json
+curl -sSf https://howlcipher.github.io/outgetter/api/v1/teams.json
+
+# Build the static GitHub Pages bundle locally
+.venv/bin/outgetter-site --data-dir data/demo --output-dir site
+
 # Discover capabilities, schemas, OpenAPI, and glossary
 .venv/bin/outgetter-ai describe --json
 

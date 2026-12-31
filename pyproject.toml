@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "outgetter"
-version = "0.3.0"
+version = "0.4.0"
 description = "Reproducible MLB pitching-staff Monte Carlo simulation engine and Streamlit dashboard."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -33,9 +33,13 @@ outgetter-fetch = "outgetter.data.mlb_api:main"
 outgetter-sim = "outgetter.sim.run_baselines:main"
 outgetter-ai = "outgetter.ai_interface:main"
 outgetter-api = "outgetter.api:main"
+outgetter-site = "outgetter.site_builder:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+outgetter = ["web/*"]
 
 [tool.ruff]
 line-length = 100

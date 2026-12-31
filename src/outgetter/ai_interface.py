@@ -43,7 +43,7 @@ from outgetter.sim.engine import (
 )
 from outgetter.teams import build_team_staff_suite, list_mlb_teams, resolve_team
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 DEFAULT_PROCESSED_DIR = Path("data/processed")
 DEFAULT_DEMO_DIR = Path("data/demo")
 

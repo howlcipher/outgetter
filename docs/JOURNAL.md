@@ -1,6 +1,12 @@
 # Engineering & Research Journal — `outgetter`
 
-Chronological log of modeling milestones, calibration fixes, verified metrics, and known caveats across versions `v0.1` to `v0.3`. Local interactive runs append machine-readable entries (`outgetter.journal_entry/v1`) to gitignored `logs/run_journal.jsonl`.
+Chronological log of modeling milestones, calibration fixes, verified metrics, and known caveats across versions `v0.1` to `v0.4`. Local interactive runs append machine-readable entries (`outgetter.journal_entry/v1`) to gitignored `logs/run_journal.jsonl`.
+
+## Entry 5 — v0.4.0: Shareable Mobile-First GitHub Pages Demo & Public Static AI JSON API (2026-12-30)
+- **Static site builder (`src/outgetter/site_builder.py`, `outgetter-site`):** Compiles committed `data/demo/` artifacts into a compact static bundle (`data/site_bundle.json`), downloadable Markdown executive memo, OpenAPI 3.1.0 spec, and public read-only HTTPS JSON endpoints (`/api/v1/capabilities.json`, `brief.json`, `brief-empirical.json`, `review.json`, `teams.json`).
+- **Mobile-first accessible frontend (`src/outgetter/web/*`):** 5-tab responsive layout (`Overview`, `Live Demo`, `30 MLB Teams`, `Audit & Glossary`, `AI & API`) with WCAG 2.1 AA light/dark themes, semantic landmarks, tap-friendly `?` tooltips, deep-linked URL sharing (`?team=DET&mode=...#teams`), Web Share API fallback, searchable 19-term glossary, Open Graph SVG preview card, and graceful offline fallback when Plotly CDN is unreachable.
+- **In-browser paired Monte Carlo mini-simulator:** Deterministic client-side JavaScript engine (`Mulberry32`, Negative Binomial `vm=2.25`, rolling 3/5-day pitch budgets, live side-sessions, high-stress rest, paired Common Random Numbers) lets visitors adjust sliders and test presets directly on a phone or laptop with zero backend server.
+- **GitHub Pages automation (`.github/workflows/pages.yml`):** SHA-pinned build and deploy workflow targeting `https://howlcipher.github.io/outgetter/`.
 
 ## Entry 4 — v0.3.0: Engine Speedup, 2021 Lag Seed, 30-Team Replay, Payroll Elasticity & Two-Way AI Loop (2026-12-30)
 

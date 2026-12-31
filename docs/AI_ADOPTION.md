@@ -1,6 +1,17 @@
 # AI Adoption Guide — Tapping Into `outgetter`
 
-`outgetter` (`v0.3.0`) exposes a single offline analytical core across three interfaces: the 4-tab Streamlit dashboard for human viewers, the `outgetter-ai` CLI for coding agents, and the zero-dependency `outgetter-api` localhost HTTP server (with OpenAPI 3.1.0 discovery) for HTTP-capable tools.
+`outgetter` (`v0.4.0`) exposes a single offline analytical core across four interfaces: the shareable mobile-first GitHub Pages demo (with public read-only HTTPS JSON), the 4-tab Streamlit dashboard for human viewers, the `outgetter-ai` CLI for coding agents, and the zero-dependency `outgetter-api` localhost HTTP server (with OpenAPI 3.1.0 discovery) for HTTP-capable tools.
+
+## 0. Public Read-Only HTTPS Endpoints (Zero Install)
+
+Any web-capable AI agent can read the latest committed `data/demo/` evidence directly:
+
+- `https://howlcipher.github.io/outgetter/api/v1/capabilities.json` (`outgetter.capabilities/v1`)
+- `https://howlcipher.github.io/outgetter/api/v1/brief.json` (Talent-Neutral `outgetter.summary/v1`)
+- `https://howlcipher.github.io/outgetter/api/v1/brief-empirical.json` (Empirical `outgetter.summary/v1`)
+- `https://howlcipher.github.io/outgetter/api/v1/review.json` (`outgetter.review/v1`)
+- `https://howlcipher.github.io/outgetter/api/v1/teams.json` (`outgetter.teams/v1`)
+- `https://howlcipher.github.io/outgetter/openapi.json` (OpenAPI 3.1.0)
 
 ## 1. CLI Workflow (`outgetter-ai`)
 

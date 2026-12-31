@@ -1,0 +1,85 @@
+"""Offline unit tests for the static GitHub Pages site builder and public JSON API."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from outgetter.site_builder import build_static_site
+from outgetter.site_builder import main as site_main
+
+
+def test_build_static_site_outputs_valid_html_bundle_and_public_api(tmp_path: Path) -> None:
+    out_dir = tmp_path / "site"
+    summary = build_static_site(output_dir=out_dir, data_dir=Path("data/demo"))
+    files_written = summary["files_written"]
+    bundle_bytes = summary["bundle_bytes"]
+    assert isinstance(files_written, int) and files_written >= 13
+    assert isinstance(bundle_bytes, int) and bundle_bytes < 400_000
+
+    expected_files = (
+        "index.html",
+        ".nojekyll",
+        "assets/styles.css",
+        "assets/app.js",
+        "assets/social-card.svg",
+        "data/site_bundle.json",
+        "api/v1/capabilities.json",
+        "api/v1/brief.json",
+        "api/v1/brief-empirical.json",
+        "api/v1/review.json",
+        "api/v1/teams.json",
+        "openapi.json",
+        "downloads/outgetter_executive_memo.md",
+    )
+    for rel in expected_files:
+        assert (out_dir / rel).is_file(), f"missing {rel}"
+
+    html = (out_dir / "index.html").read_text(encoding="utf-8")
+    for token in ("<header", "<nav", "<main", "<footer", 'name="viewport"', 'property="og:title"'):
+        assert token in html
+    assert ("/run" + "/media") not in html and ("/home" + "/") not in html
+
+    bundle = json.loads((out_dir / "data/site_bundle.json").read_text(encoding="utf-8"))
+    assert bundle["schema"] == "outgetter.site_bundle/v1"
+    assert len(bundle["team_replay"]) == 30
+    assert len(bundle["glossary"]) == 19
+    assert len({row["season"] for row in bundle["summaries"]}) == 5
+
+    caps = json.loads((out_dir / "api/v1/capabilities.json").read_text(encoding="utf-8"))
+    assert caps["schema"] == "outgetter.capabilities/v1"
+    assert "public_static_endpoints" in caps
+
+    brief = json.loads((out_dir / "api/v1/brief.json").read_text(encoding="utf-8"))
+    assert brief["schema"] == "outgetter.summary/v1"
+    assert brief["mode"] == "talent_neutral"
+
+    emp_brief = json.loads((out_dir / "api/v1/brief-empirical.json").read_text(encoding="utf-8"))
+    assert emp_brief["schema"] == "outgetter.summary/v1"
+    assert emp_brief["mode"] == "empirical_cohorts"
+
+    review = json.loads((out_dir / "api/v1/review.json").read_text(encoding="utf-8"))
+    assert review["schema"] == "outgetter.review/v1"
+    assert len(review["checks"]) == 5
+
+    teams = json.loads((out_dir / "api/v1/teams.json").read_text(encoding="utf-8"))
+    assert teams["schema"] == "outgetter.teams/v1"
+    assert len(teams["teams"]) == 30
+
+    spec = json.loads((out_dir / "openapi.json").read_text(encoding="utf-8"))
+    assert spec["openapi"] == "3.1.0"
+    assert len(spec["servers"]) == 2
+
+    memo = (out_dir / "downloads/outgetter_executive_memo.md").read_text(encoding="utf-8")
+    assert "# outgetter Front-Office Memo" in memo
+
+
+def test_site_builder_cli_entrypoint(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out_dir = tmp_path / "cli_site"
+    rc = site_main(["--data-dir", "data/demo", "--output-dir", str(out_dir)])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["output_dir"] == str(out_dir)
+    assert (out_dir / "index.html").is_file()

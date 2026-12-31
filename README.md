@@ -2,6 +2,8 @@
 
 An MLB pitching-staff Monte Carlo simulation engine testing whether a positionless pool of 13 interchangeable multi-inning pitchers using short 15 to 22 pitch live outings can outperform, or match at lower variance and injury cost, a traditional 5-starter plus 8-reliever staff at equal payroll. The simulator uses real 2021 to 2026 regular-season schedules, pitch counts, and Injured List (IL) transactions cached locally as Parquet files so simulations, the 4-tab viewer-friendly Streamlit dashboard, and the two-way AI CLI/API run offline without hitting external APIs. Canonical project planning metadata is tracked externally through HowlProject under the `.howlproject` identifier `outgetter`.
 
+**Live Mobile-Friendly Demo (GitHub Pages):** <https://howlcipher.github.io/outgetter/> — explore 2022–2026 MLB data, run a live paired 162-game Monte Carlo mini-simulator directly in your browser, inspect all 30 MLB teams, read the searchable glossary, and fetch public read-only AI JSON endpoints (`/api/v1/review.json`, `/api/v1/brief.json`, `/api/v1/teams.json`, `/openapi.json`).
+
 ## Architecture
 
 ```mermaid
@@ -31,6 +33,7 @@ flowchart LR
 | `src/outgetter/journal.py` | Structured stderr logging and append-only `logs/run_journal.jsonl` (simulation runs + validated AI opinions) | Implemented |
 | `src/outgetter/ai_interface.py` | Versioned `outgetter-ai` CLI (`describe`, `summary`, `review`, `teams`, `team`, `simulate`, `note`, `journal`, `serve`) | Implemented |
 | `src/outgetter/api.py` | Zero-dependency loopback-only `outgetter-api` HTTP JSON server with OpenAPI 3.1.0 | Implemented |
+| `src/outgetter/site_builder.py` | Static GitHub Pages generator (`outgetter-site`) with in-browser JS demo and public AI JSON endpoints | Implemented |
 | `src/outgetter/sim/run_baselines.py` | End-to-end cached pipeline runner (`outgetter-sim`) with `--lag-seed-season`, audit, bootstrap, elasticity, 30-team replay, journal, and `--export-demo` | Implemented |
 | `app/dashboard.py` | 4-tab Streamlit + Plotly dashboard (Executive Brief + Payroll Elasticity, Sandbox, 30-Team MLB Explorer, Audit/Glossary/AI Opinions) | Implemented |
 
@@ -48,6 +51,9 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 
 # Launch immediately on the compact committed demo snapshot (data/demo/)
 .venv/bin/streamlit run app/dashboard.py
+
+# Build the shareable mobile-first GitHub Pages static site locally
+.venv/bin/outgetter-site --data-dir data/demo --output-dir site
 
 # AI-friendly discovery, scorecard review, 30-team replay, bounded simulation, opinion logging, and HTTP API
 .venv/bin/outgetter-ai describe --json

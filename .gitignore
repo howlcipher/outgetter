@@ -1,7 +1,8 @@
-# Data caches and runtime logs (never commit fetched API payloads or local journals)
+# Data caches, runtime logs, and built static site
 data/raw/
 data/processed/
 logs/
+site/
 
 # Python environments and build outputs
 .venv/
