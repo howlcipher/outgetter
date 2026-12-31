@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -34,6 +35,7 @@ def test_build_static_site_outputs_valid_html_bundle_and_public_api(tmp_path: Pa
         "openapi.json",
         "downloads/outgetter_executive_memo.md",
         "downloads/outgetter_2025_season_report.pdf",
+        "downloads/outgetter_2025_season_evidence.json",
     )
     for rel in expected_files:
         assert (out_dir / rel).is_file(), f"missing {rel}"
@@ -82,6 +84,26 @@ def test_build_static_site_outputs_valid_html_bundle_and_public_api(tmp_path: Pa
     report = out_dir / "downloads/outgetter_2025_season_report.pdf"
     assert report.read_bytes().startswith(b"%PDF-")
     assert "./downloads/outgetter_2025_season_report.pdf" in html
+    assert "./downloads/outgetter_2025_season_evidence.json" in html
+    evidence = json.loads(
+        (out_dir / "downloads/outgetter_2025_season_evidence.json").read_text(encoding="utf-8")
+    )
+    assert evidence["schema"] == "outgetter.expanded_season_study/v1"
+    assert len(evidence["cases"]) == 16
+    assert evidence["audit"]["identical_primary_replays"] == 16
+    assert evidence["audit"]["prior_matches"] == 3
+    assert evidence["raw_trial_audit"]["status"] == "PASS"
+    assert evidence["raw_trial_audit"]["paired_comparisons"] == 32
+    for name, case in evidence["cases"].items():
+        encoded = json.dumps(case["primary"], sort_keys=True, allow_nan=False).encode()
+        assert hashlib.sha256(encoded).hexdigest() == case["primary_sha256"]
+        assert case["primary_sha256"] == case["reproduction_sha256"]
+        assert case["audit"] == "PASS"
+        for strategy, recomputed in evidence["raw_trial_audit"]["recomputed"][name].items():
+            reported = case["primary"]["paired_comparisons"][strategy + "_vs_control"]
+            for metric, value in recomputed.items():
+                assert reported[metric] == pytest.approx(value, abs=0.0001)
+    assert len(set(evidence["division_selection"].values())) == 6
 
 
 def test_site_builder_cli_entrypoint(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

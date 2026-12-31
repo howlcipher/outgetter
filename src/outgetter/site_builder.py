@@ -257,6 +257,7 @@ def build_static_site(
         "openapi": f"{norm_url}openapi.json",
         "executive_memo": f"{norm_url}downloads/outgetter_executive_memo.md",
         "season_report": f"{norm_url}downloads/outgetter_2025_season_report.pdf",
+        "season_report_evidence": f"{norm_url}downloads/outgetter_2025_season_evidence.json",
     }
 
     openapi_spec = build_openapi_spec()
@@ -286,6 +287,10 @@ def build_static_site(
     shutil.copy2(
         WEB_ASSETS_DIR / "outgetter_2025_season_report.pdf",
         memo_path.parent / "outgetter_2025_season_report.pdf",
+    )
+    shutil.copy2(
+        WEB_ASSETS_DIR / "outgetter_2025_season_evidence.json",
+        memo_path.parent / "outgetter_2025_season_evidence.json",
     )
 
     files = [p for p in output_dir.rglob("*") if p.is_file()]
