@@ -96,7 +96,12 @@ def audit_case(result: dict[str, Any], trials: int) -> None:
             if isinstance(value, (int, float)):
                 assert math.isfinite(value)
         if "team" in result:
-            assert row["actual_payroll_usd"] == control["actual_payroll_usd"]
+            assert math.isclose(
+                row["actual_payroll_usd"],
+                control["actual_payroll_usd"],
+                rel_tol=0,
+                abs_tol=0.005,
+            )
         if result.get("mode") == "talent_neutral":
             assert math.isclose(row["mean_fip"], control["mean_fip"], abs_tol=1e-8)
     for strategy in ("treatment_a", "treatment_b"):

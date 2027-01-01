@@ -86,20 +86,21 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 
 Project milestones, tasks, and acceptance criteria are tracked externally via HowlProject (see `.howlproject` and `.ai-project.toml`) so source code and planning records remain cleanly separated.
 
-## Expanded 2025 season simulation report
+## Full-league 2025 season simulation report
 
-Read the [expanded PDF study](https://howlcipher.github.io/outgetter/downloads/outgetter_2025_season_report.pdf)
+Read the [full 30-team PDF study](https://howlcipher.github.io/outgetter/downloads/outgetter_2025_season_report.pdf)
 and [aggregate simulation evidence](https://howlcipher.github.io/outgetter/downloads/outgetter_2025_season_evidence.json).
-The study includes five payroll targets in two talent modes, one 2025 division winner per division, exact replays,
-second-seed sensitivity, and an audit of the previous report. The [editable report](docs/reports/2025-expanded-season-study.md)
-and [reproduction script](docs/reports/reproduce_expanded_study.py) are included.
+The study covers all 30 MLB clubs, five payroll levels in two talent modes, division breakdowns,
+workload tradeoffs, exact replays and independent raw-trial paired arithmetic.
+The [editable report](docs/reports/2025-league-season-study.md) and
+[reproduction script](docs/reports/reproduce_league_study.py) are included.
 
 From the Outgetter environment with the matching processed 2025 cache:
 
 ```bash
-.venv/bin/python docs/reports/reproduce_expanded_study.py --output /tmp/study.json
-.venv/bin/python docs/reports/audit_expanded_study.py --evidence /tmp/study.json --output /tmp/audited.json
-.venv/bin/python docs/reports/render_expanded_study.py --evidence /tmp/audited.json --pdf /tmp/study.pdf --markdown /tmp/study.md
+.venv/bin/python docs/reports/reproduce_league_study.py --output /tmp/study.json
+.venv/bin/python docs/reports/render_league_study.py --evidence /tmp/study.json --pdf /tmp/study.pdf --markdown /tmp/study.md
 ```
 
-The original 150-trial study and aggregate evidence remain in `docs/reports/` for historical comparison.
+The ten previously audited payroll cases are retained with input and source provenance.
+The earlier reports and aggregate evidence remain in `docs/reports/` for historical comparison.
