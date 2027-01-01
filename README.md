@@ -104,3 +104,25 @@ From the Outgetter environment with the matching processed 2025 cache:
 
 The ten previously audited payroll cases are retained with input and source provenance.
 The earlier reports and aggregate evidence remain in `docs/reports/` for historical comparison.
+
+## Five-year Simulation vs. Reality report (2022–2026)
+
+Read the [five-year Simulation vs. Reality PDF report](https://howlcipher.github.io/outgetter/downloads/outgetter_sim_vs_reality_2022_2026_report.pdf)
+and [aggregate evidence JSON](https://howlcipher.github.io/outgetter/downloads/outgetter_sim_vs_reality_2022_2026_evidence.json).
+The study evaluates Outgetter's same-roster Control simulator against actual MLB runs allowed,
+pitching-only and own-offense team wins, extra innings, and pitching depth across all 150
+club-seasons (30 clubs × 5 seasons, `prior_season_lagged` IL rates), then measures five-year
+Out-Getter and Hybrid counterfactuals with independent raw-trial audits, HowlWriter checks, and
+HowlProof `publication` + `research` verification. See the
+[editable Markdown report](docs/reports/2022-2026-sim-vs-reality-study.md) and
+[verification record](docs/reports/2022-2026-sim-vs-reality-verification.md).
+
+```bash
+.venv/bin/python docs/reports/reproduce_sim_vs_reality.py --output /tmp/svr.json
+.venv/bin/python docs/reports/render_sim_vs_reality.py \
+  --evidence /tmp/svr.json \
+  --markdown /tmp/svr.md \
+  --pdf /tmp/svr.pdf \
+  --figures-dir /tmp/svr_figures \
+  --howlwriter-python /path/to/howlwriter/.venv/bin/python
+```
