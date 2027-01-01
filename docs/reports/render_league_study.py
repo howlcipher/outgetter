@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import statistics
+from datetime import UTC, datetime
 from pathlib import Path
 
 import matplotlib
@@ -12,6 +13,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages
+from matplotlib.patches import Arc, Circle, Polygon
 from render_expanded_study import (
     LABELS,
     MUTED,
@@ -19,7 +21,6 @@ from render_expanded_study import (
     PAYROLL_HEADERS,
     PAYROLLS,
     QUALITY_HEADERS,
-    REPORT_DATE,
     RUST,
     TEAL,
     block,
@@ -60,17 +61,93 @@ REFERENCES = [
         "MLB (2024). Report on injuries to pitchers.",
         "https://www.mlb.com/news/mlb-releases-report-on-pitcher-injuries-2024",
     ),
+    (
+        "Finigan, Mills & Stone (2020). Pulling starters. Journal of Behavioral "
+        "and Experimental Economics.",
+        "https://www.sciencedirect.com/science/article/abs/pii/S2214804320300409",
+    ),
+    (
+        "Chalmers et al. (2021). Workload and UCL tears in professional baseball. "
+        "OJSM conference abstract.",
+        "https://doi.org/10.1177/2325967121S00269",
+    ),
+    (
+        "Saltzman et al. (2018). How many innings can we throw? Journal of Shoulder "
+        "and Elbow Surgery.",
+        "https://doi.org/10.1016/j.jse.2018.04.007",
+    ),
+    (
+        "MLB (2019). How has a year of the opener changed baseball?",
+        "https://www.mlb.com/news/how-has-a-year-of-the-opener-changed-baseball",
+    ),
+]
+
+
+REPORT_DATE = datetime(2027, 1, 1, tzinfo=UTC)
+FIELD_GREEN = "#174b35"
+PAPER = "#faf7ef"
+
+RESEARCH = [
+    (
+        "When to pull the starter",
+        "Finigan, Mills and Stone [9] studied MLB games from 2008–2017. "
+        "Replacing a starter reduced runs in the immediate inning, yet estimated "
+        "game-win probability "
+        "did not improve. A fresh arm helps in the moment, but using the bullpen now can cost "
+        "options later. Their observational analysis cannot reproduce an entire new staff system.",
+    ),
+    (
+        "How batters learn",
+        "Brill, Deshpande and Wyner [7] found little evidence for a sharp drop "
+        "in pitcher performance exactly when the batting order turns over. Fatigue can change "
+        "gradually. Test smaller, smoother fatigue penalties before trusting a fixed cutoff.",
+    ),
+    (
+        "Workload and elbow injury",
+        "Chalmers and colleagues [10] linked longer outings and "
+        "recent workload increases with subsequent elbow ligament tears. This supports examining "
+        "workload, although the study does not test thirteen flexible pitchers "
+        "or establish causation.",
+    ),
+    (
+        "A contrasting injury finding",
+        "Saltzman and colleagues [11] examined MLB starting pitchers "
+        "from 2010–2015. Most measures of accumulated seasonal workload showed no significant "
+        "relationship with later injured-list placement. Different injury definitions and time "
+        "windows matter; daily limits alone cannot establish safety.",
+    ),
+    (
+        "The opener in practice",
+        "MLB's account of the Rays' opener experiment [12] describes "
+        "short opening appearances followed by longer outings or several relievers. The approach "
+        "is a practical precedent for flexible roles, although pitcher quality and game selection "
+        "make its effect difficult to isolate.",
+    ),
 ]
 
 
 def page(number, title):
-    fig = plt.figure(figsize=(8.5, 11), facecolor="white")
+    fig = plt.figure(figsize=(8.5, 11), facecolor=PAPER)
     fig.text(
-        0.08, 0.96, "OUTGETTER   /   2025 FULL-LEAGUE STUDY", fontsize=10, color=TEAL, weight="bold"
+        0.08,
+        0.96,
+        "OUTGETTER   /   2025 FULL-LEAGUE STUDY",
+        fontsize=10,
+        color=FIELD_GREEN,
+        weight="bold",
     )
     fig.text(0.08, 0.905, title, fontsize=23, color=NAVY, weight="bold")
-    fig.add_artist(plt.Line2D([0.08, 0.92], [0.88, 0.88], color=TEAL, lw=1.5))
+    fig.add_artist(plt.Line2D([0.08, 0.92], [0.88, 0.88], color=FIELD_GREEN, lw=2))
     fig.text(0.08, 0.04, "2025 MLB data  |  Offline paired simulations", fontsize=9, color=MUTED)
+    fig.add_artist(
+        Polygon(
+            [[0.88, 0.945], [0.90, 0.96], [0.92, 0.945], [0.90, 0.93]],
+            closed=True,
+            transform=fig.transFigure,
+            facecolor=FIELD_GREEN,
+            edgecolor="none",
+        )
+    )
     fig.text(0.92, 0.04, str(number), fontsize=9, color=MUTED, ha="right")
     return fig
 
@@ -134,7 +211,9 @@ def render(study, pdf_path, md_path):
         "It uses the club schedule and historical pitcher inputs, with league-average offense. "
         "Each club has 200 paired simulated seasons at seed 777, an exact repeat, and 200"
         " at seed 2026. "
-        "The exact repeat adds no independent samples. All divisions and clubs follow the"
+        "A seed is the starting point for random draws. "
+        "The exact repeat adds no independent samples. "
+        "All divisions and clubs follow the"
         " MLB 2025 standings [2]. "
         "Historical calibration inputs are drawn from the local processed cache [1, 5]."
     )
@@ -146,7 +225,8 @@ def render(study, pdf_path, md_path):
         "The horizontal bars show approximate paired 95% confidence intervals for "
         "simulation means; crossing zero means that the simulated direction is uncertain."
         " "
-        "AAA IP counts emergency minor-league innings; IL days counts modeled "
+        "AAA IP counts innings thrown by emergency minor-league replacements. "
+        "IL days counts modeled "
         "injured-list days. Negative changes indicate reductions. "
         "Intervals exclude uncertainty about real-world assumptions and are not adjusted "
         "for multiple comparisons."
@@ -235,7 +315,7 @@ def render(study, pdf_path, md_path):
     report = [
         "# Can flexible pitchers win more games?\n\n"
         "2025 full-league payroll and deployment study\n\n"
-        "AI-assisted research for Outgetter | December 31, 2026",
+        "AI-assisted research for Outgetter | January 1, 2027 (revised edition)",
         "## Executive summary\n\n" + summary,
         "## Study design\n\n" + method + "\n\n" + metrics,
         "## Payroll sensitivity\n\n" + payroll_finding + "\n\n" + payroll_note,
@@ -254,6 +334,8 @@ def render(study, pdf_path, md_path):
         report.append("## " + league + " team results\n\n" + markdown_table(header, rows[league]))
     report.extend(
         [
+            "## What other research says\n\n"
+            + "\n\n".join(f"### {title}\n\n{text}" for title, text in RESEARCH),
             "## Limitations and next steps\n\n" + limitations,
             "## Reproduction and audit\n\n" + audit,
             "## References\n\n"
@@ -276,12 +358,37 @@ def render(study, pdf_path, md_path):
             pdf.savefig(fig)
             plt.close(fig)
 
-        fig = plt.figure(figsize=(8.5, 11), facecolor=NAVY)
+        fig = plt.figure(figsize=(8.5, 11), facecolor=FIELD_GREEN)
+        # Scorecard-inspired field illustration, kept clear of text.
+        ax = fig.add_axes([0.60, 0.47, 0.33, 0.25], aspect="equal")
+        ax.set_axis_off()
+        ax.set_xlim(-1.2, 1.2)
+        ax.set_ylim(-1.2, 1.2)
+        ax.add_patch(
+            Polygon(
+                [(0, -1), (1, 0), (0, 1), (-1, 0)],
+                closed=True,
+                facecolor="#32694b",
+                edgecolor="#d9c6a1",
+                lw=2,
+            )
+        )
+        for x, y in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+            ax.add_patch(
+                Polygon(
+                    [(x, y + 0.10), (x + 0.10, y), (x, y - 0.10), (x - 0.10, y)],
+                    closed=True,
+                    facecolor=PAPER,
+                    edgecolor="none",
+                )
+            )
+        ax.add_patch(Circle((0, 0), 0.16, facecolor="#c4a379", edgecolor="none"))
+        ax.add_patch(Arc((0, -1), 3.5, 3.5, theta1=45, theta2=135, color="#d9c6a1", lw=1.5))
         fig.text(
             0.08,
             0.91,
             "OUTGETTER   /   RESEARCH REPORT",
-            color="#7fddd4",
+            color="#e6d4ac",
             fontsize=12,
             weight="bold",
         )
@@ -298,7 +405,7 @@ def render(study, pdf_path, md_path):
             0.08,
             0.59,
             "2025 full-league payroll\nand deployment study",
-            color="#d0e5e6",
+            color="#f2e7cf",
             fontsize=23,
             linespacing=1.4,
         )
@@ -307,7 +414,7 @@ def render(study, pdf_path, md_path):
             (0.39, "5", "Payroll levels"),
             (0.70, "40", "Scenarios"),
         ):
-            fig.text(x, 0.37, value, color="#7fddd4", fontsize=38, weight="bold")
+            fig.text(x, 0.37, value, color="#e6d4ac", fontsize=38, weight="bold")
             fig.text(x, 0.32, label, color="white", fontsize=12)
         fig.text(
             0.08,
@@ -319,16 +426,16 @@ def render(study, pdf_path, md_path):
         fig.text(
             0.08,
             0.10,
-            "December 31, 2026\nAI-assisted research for the Outgetter project",
-            color="#d0e5e6",
+            "January 1, 2027 | Revised edition\nAI-assisted research for the Outgetter project",
+            color="#f2e7cf",
             fontsize=11,
         )
         save(fig)
         fig = page(2, "What did the simulations find?")
         for x, val, label in (
-            (0.08, f"{mean:+.2f}", "Average A win change"),
-            (0.43, f"{stable}/30", "Positive at both seeds"),
-            (0.73, f"{increased}/30", "More modeled IL days"),
+            (0.08, f"{mean:+.2f}", "Extra wins per club (A)"),
+            (0.43, f"{stable}/30", "Clear gain in both runs"),
+            (0.73, f"{increased}/30", "More injury-list days"),
         ):
             fig.text(x, 0.79, val, fontsize=27, color=TEAL, weight="bold")
             fig.text(x, 0.755, label, fontsize=8.5, color=MUTED)
@@ -471,13 +578,49 @@ def render(study, pdf_path, md_path):
             width=98,
         )
         save(fig)
-        fig = page(11, "Audit, limits and next steps")
+        fig = page(11, "What other research says")
+        y = 0.85
+        for title, paragraph in RESEARCH[:3]:
+            fig.text(0.08, y, title, fontsize=15, color=FIELD_GREEN, weight="bold", va="top")
+            y = block(fig, paragraph, y - 0.043, size=11, width=87) - 0.027
+        save(fig)
+        fig = page(12, "Evidence from the real game")
+        y = 0.85
+        for title, paragraph in RESEARCH[3:]:
+            fig.text(0.08, y, title, fontsize=15, color=FIELD_GREEN, weight="bold", va="top")
+            y = block(fig, paragraph, y - 0.043, size=11, width=87) - 0.027
+        fig.text(
+            0.08,
+            y,
+            "What this means for Outgetter",
+            fontsize=15,
+            color=FIELD_GREEN,
+            weight="bold",
+            va="top",
+        )
+        block(
+            fig,
+            "The simulation suggests a possible advantage from changing pitcher roles. "
+            "The studies above show why the advantage might be smaller in practice and why "
+            "workload safety needs separate testing. Compare a traditional staff with a "
+            "limited opener pilot and the full flexible system using the same pitchers, "
+            "then measure runs, wins, days of rest and injury outcomes over time.",
+            y - 0.043,
+            size=11,
+            width=87,
+        )
+        save(fig)
+        fig = page(13, "Audit, limits and next steps")
         y = block(fig, audit, 0.85, size=10.5, width=96)
         block(fig, limitations, y - 0.01, size=10.5, width=96)
         save(fig)
-        fig = page(12, "References and reproducibility")
+        fig = page(14, "References and reproducibility")
         y = 0.85
         for i, (label, url) in enumerate(refs, 1):
+            if i == 9:
+                save(fig)
+                fig = page(15, "Further research and reproduction")
+                y = 0.85
             y = block(fig, f"[{i}] {label}", y, size=10, width=100)
             fig.text(0.08, y + 0.008, url, fontsize=7.5, color=TEAL, url=url)
             y -= 0.032
