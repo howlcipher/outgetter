@@ -329,6 +329,8 @@ def table(fig: Any, headers: list[str], rows: list[list[str]], box: list[float])
         if len(headers) == 7
         else [0.12, 0.07, 0.12, 0.19, 0.19, 0.10, 0.10, 0.11]
     )
+    if len(headers) == 9:
+        widths = [0.10, 0.06, 0.11, 0.09, 0.18, 0.18, 0.09, 0.09, 0.10]
     if len(headers) == 6:
         widths = [0.15, 0.17, 0.17, 0.17, 0.17, 0.17]
     grid = ax.table(

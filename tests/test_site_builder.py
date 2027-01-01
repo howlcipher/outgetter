@@ -10,6 +10,7 @@ import pytest
 
 from outgetter.site_builder import build_static_site
 from outgetter.site_builder import main as site_main
+from outgetter.teams import MLB_TEAMS
 
 
 def test_build_static_site_outputs_valid_html_bundle_and_public_api(tmp_path: Path) -> None:
@@ -88,22 +89,51 @@ def test_build_static_site_outputs_valid_html_bundle_and_public_api(tmp_path: Pa
     evidence = json.loads(
         (out_dir / "downloads/outgetter_2025_season_evidence.json").read_text(encoding="utf-8")
     )
-    assert evidence["schema"] == "outgetter.expanded_season_study/v1"
-    assert len(evidence["cases"]) == 16
-    assert evidence["audit"]["identical_primary_replays"] == 16
-    assert evidence["audit"]["prior_matches"] == 3
+    assert evidence["schema"] == "outgetter.league_season_study/v1"
+    assert len(evidence["cases"]) == 40
+    assert evidence["audit"]["identical_team_primary_replays"] == 30
+    assert evidence["audit"]["prior_six_matches"] == 6
+    assert evidence["audit"]["retained_payroll_cases"] == 10
+    previous_bytes = Path("docs/reports/2025-expanded-evidence.json").read_bytes()
+    assert (
+        hashlib.sha256(previous_bytes).hexdigest()
+        == evidence["retained_payroll"]["evidence_sha256"]
+    )
+    previous = json.loads(previous_bytes)
+    for name, case in previous["cases"].items():
+        assert evidence["cases"][name] == case
+    assert evidence["audit"]["team_cli_arithmetic_audits"] == 90
     assert evidence["raw_trial_audit"]["status"] == "PASS"
-    assert evidence["raw_trial_audit"]["paired_comparisons"] == 32
+    assert evidence["raw_trial_audit"]["paired_comparisons"] == 80
     for name, case in evidence["cases"].items():
         encoded = json.dumps(case["primary"], sort_keys=True, allow_nan=False).encode()
         assert hashlib.sha256(encoded).hexdigest() == case["primary_sha256"]
         assert case["primary_sha256"] == case["reproduction_sha256"]
         assert case["audit"] == "PASS"
-        for strategy, recomputed in evidence["raw_trial_audit"]["recomputed"][name].items():
+        raw = evidence["raw_trial_audit"]["recomputed"][name]
+        assert set(raw) == {"treatment_a", "treatment_b"}
+        for strategy, recomputed in raw.items():
             reported = case["primary"]["paired_comparisons"][strategy + "_vs_control"]
             for metric, value in recomputed.items():
                 assert reported[metric] == pytest.approx(value, abs=0.0001)
-    assert len(set(evidence["division_selection"].values())) == 6
+    divisions = evidence["division_members"]
+    assert len(divisions) == 6
+    assert all(len(members) == 5 for members in divisions.values())
+    codes = {code for members in divisions.values() for code in members}
+    assert codes == {code for code, _ in MLB_TEAMS.values()}
+    assert evidence["audit"]["input_hashes_unchanged"] is True
+    for code in codes:
+        case = evidence["cases"]["team_" + code]
+        for result, seed in ((case["primary"], 777), (case["alternate_seed"], 2026)):
+            assert result["team"]["team_abbr"] == code
+            assert result["inputs"]["seed"] == seed
+            assert result["inputs"]["n_seasons"] == 200
+            cost = result["summaries"]["control"]["actual_payroll_usd"]
+            for summary in result["summaries"].values():
+                assert summary["actual_payroll_usd"] == pytest.approx(cost, rel=0, abs=0.005)
+    assert {"team_" + code for code in codes} == {
+        name for name in evidence["cases"] if name.startswith("team_")
+    }
 
 
 def test_site_builder_cli_entrypoint(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
