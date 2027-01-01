@@ -2,7 +2,7 @@
 
 2025 full-league payroll and deployment study
 
-AI-assisted research for Outgetter | December 31, 2026
+AI-assisted research for Outgetter | January 1, 2027 (revised edition)
 
 ## Executive summary
 
@@ -10,9 +10,9 @@ Across all 30 clubs, the all-flexible staff (A) averaged +2.55 modeled wins rela
 
 ## Study design
 
-Each club uses its top 13 pitchers by 2025 innings at identical staff payroll across three strategies: Control (five starters and eight relievers), A (13 flexible pitchers), B (11 flexible pitchers and two closers). MLB generally limits active rosters to 13 pitchers before September [6]. Flexible pitchers work shorter outings within rolling limits. The model uses a five-day pitch cap of 85, three-day cap of 45 and live side-session cap of 22. It uses the club schedule and historical pitcher inputs, with league-average offense. Each club has 200 paired simulated seasons at seed 777, an exact repeat, and 200 at seed 2026. The exact repeat adds no independent samples. All divisions and clubs follow the MLB 2025 standings [2]. Historical calibration inputs are drawn from the local processed cache [1, 5].
+Each club uses its top 13 pitchers by 2025 innings at identical staff payroll across three strategies: Control (five starters and eight relievers), A (13 flexible pitchers), B (11 flexible pitchers and two closers). MLB generally limits active rosters to 13 pitchers before September [6]. Flexible pitchers work shorter outings within rolling limits. The model uses a five-day pitch cap of 85, three-day cap of 45 and live side-session cap of 22. It uses the club schedule and historical pitcher inputs, with league-average offense. Each club has 200 paired simulated seasons at seed 777, an exact repeat, and 200 at seed 2026. A seed is the starting point for random draws. The exact repeat adds no independent samples. All divisions and clubs follow the MLB 2025 standings [2]. Historical calibration inputs are drawn from the local processed cache [1, 5].
 
-A modeled win is a run-based Pythagorean estimate [3]. A change of +2 means two additional expected wins over a season. FIP summarizes pitching effectiveness using strikeouts, walks, hit batters and home runs [4]. Lower is better. The horizontal bars show approximate paired 95% confidence intervals for simulation means; crossing zero means that the simulated direction is uncertain. AAA IP counts emergency minor-league innings; IL days counts modeled injured-list days. Negative changes indicate reductions. Intervals exclude uncertainty about real-world assumptions and are not adjusted for multiple comparisons.
+A modeled win is a run-based Pythagorean estimate [3]. A change of +2 means two additional expected wins over a season. FIP summarizes pitching effectiveness using strikeouts, walks, hit batters and home runs [4]. Lower is better. The horizontal bars show approximate paired 95% confidence intervals for simulation means; crossing zero means that the simulated direction is uncertain. AAA IP counts innings thrown by emergency minor-league replacements. IL days counts modeled injured-list days. Negative changes indicate reductions. Intervals exclude uncertainty about real-world assumptions and are not adjusted for multiple comparisons.
 
 ## Payroll sensitivity
 
@@ -90,6 +90,28 @@ Ten previously reproduced and raw-audited payroll cases are retained from the pr
 | NL West | AZ | $105.12M | 76.39 | +2.10 [+1.51, +2.68] | +2.12 [+1.55, +2.69] | -47.1 | +79.2 | +1.70 |
 | NL West | COL | $47.62M | 67.32 | +2.15 [+1.63, +2.68] | +3.07 [+2.55, +3.59] | -38.0 | +69.7 | +2.27 |
 
+## What other research says
+
+### When to pull the starter
+
+Finigan, Mills and Stone [9] studied MLB games from 2008–2017. Replacing a starter reduced runs in the immediate inning, yet estimated game-win probability did not improve. A fresh arm helps in the moment, but using the bullpen now can cost options later. Their observational analysis cannot reproduce an entire new staff system.
+
+### How batters learn
+
+Brill, Deshpande and Wyner [7] found little evidence for a sharp drop in pitcher performance exactly when the batting order turns over. Fatigue can change gradually. Test smaller, smoother fatigue penalties before trusting a fixed cutoff.
+
+### Workload and elbow injury
+
+Chalmers and colleagues [10] linked longer outings and recent workload increases with subsequent elbow ligament tears. This supports examining workload, although the study does not test thirteen flexible pitchers or establish causation.
+
+### A contrasting injury finding
+
+Saltzman and colleagues [11] examined MLB starting pitchers from 2010–2015. Most measures of accumulated seasonal workload showed no significant relationship with later injured-list placement. Different injury definitions and time windows matter; daily limits alone cannot establish safety.
+
+### The opener in practice
+
+MLB's account of the Rays' opener experiment [12] describes short opening appearances followed by longer outings or several relievers. The approach is a practical precedent for flexible roles, although pitcher quality and game selection make its effect difficult to isolate.
+
 ## Limitations and next steps
 
 The simulator evaluates a hypothetical deployment strategy using historical inputs. It does not validate future performance, clinical injury outcomes or actual team wins. Brill, Deshpande and Wyner found limited evidence for sharp performance discontinuities between trips through the batting order after adjustment [7]. This motivates testing the model's fatigue assumptions rather than treating the third trip as a universal threshold. MLB's 2024 injury report identifies several potential contributors to pitcher injury, including emphasis on velocity and effort [8]. The model cannot capture all of these mechanisms. A real pilot should predefine workload and availability monitoring, involve medical and coaching staff, and test workload limits on holdout seasons. Historical cohort comparisons combine changes in selection and deployment; matching average FIP alone does not identify a causal effect. No spending or recruitment decision should rely solely on these estimates.
@@ -123,3 +145,15 @@ https://arxiv.org/abs/2210.06724
 
 [8] MLB (2024). Report on injuries to pitchers.
 https://www.mlb.com/news/mlb-releases-report-on-pitcher-injuries-2024
+
+[9] Finigan, Mills & Stone (2020). Pulling starters. Journal of Behavioral and Experimental Economics.
+https://www.sciencedirect.com/science/article/abs/pii/S2214804320300409
+
+[10] Chalmers et al. (2021). Workload and UCL tears in professional baseball. OJSM conference abstract.
+https://doi.org/10.1177/2325967121S00269
+
+[11] Saltzman et al. (2018). How many innings can we throw? Journal of Shoulder and Elbow Surgery.
+https://doi.org/10.1016/j.jse.2018.04.007
+
+[12] MLB (2019). How has a year of the opener changed baseball?
+https://www.mlb.com/news/how-has-a-year-of-the-opener-changed-baseball

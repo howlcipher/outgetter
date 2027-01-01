@@ -22,3 +22,13 @@ The source revision (`132c359b7132af73019c8e93620d9dff47897fa0`) and local proce
 ## Test impact
 
 `tests/test_site_builder.py` validates the updated report links, PDF signature, `outgetter.league_season_study/v1` schema, all 40 cases, 30 club primary replay digests, `10` retained payroll scenarios matched to `docs/reports/2025-expanded-evidence.json`, `90` CLI arithmetic checks, `80` raw-trial paired recomputations, division completeness across all 30 MLB clubs, and sub-cent (`$0.005`) equal-payroll equality across strategies.
+
+## January 1, 2027 research and design revision
+
+The audited 40-case evidence JSON is unchanged. The revised report adds four references and five research perspectives, including evidence that earlier starter removal can reduce immediate runs without improving game-win probability, contrasting observational workload studies, and MLB's opener experience. The baseball-field cover, cream scorecard pages and clearer explanations were rendered from the same evidence. All 15 pages were visually inspected, with additional full-size checks of the summary and methodology.
+
+- Revised PDF SHA-256: `62ad5f78a365e61aa00936d255813eaaaafe2dbd4e8ae8c3b79de172bf92b540`.
+- Revised Markdown SHA-256: `bfa83ae7d9132132e3a086f163e68a595d0dd084b71bf7e2d4036fd6eb0ba629`.
+- Both outputs reproduced byte-for-byte. HowlWriter lint returned zero findings.
+- HowlProof publication integrity/manifest evaluation `hp-20270101-205337-5be59d9940d7` returned PROVEN for the package checks.
+- Ruff formatting and lint, mypy, and all 42 pytest tests passed. Existing site-builder coverage verifies delivery of the PDF and unchanged audited aggregate evidence. No runtime or simulator behavior was changed.
