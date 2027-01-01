@@ -258,6 +258,12 @@ def build_static_site(
         "executive_memo": f"{norm_url}downloads/outgetter_executive_memo.md",
         "season_report": f"{norm_url}downloads/outgetter_2025_season_report.pdf",
         "season_report_evidence": f"{norm_url}downloads/outgetter_2025_season_evidence.json",
+        "sim_vs_reality_report": (
+            f"{norm_url}downloads/outgetter_sim_vs_reality_2022_2026_report.pdf"
+        ),
+        "sim_vs_reality_evidence": (
+            f"{norm_url}downloads/outgetter_sim_vs_reality_2022_2026_evidence.json"
+        ),
     }
 
     openapi_spec = build_openapi_spec()
@@ -291,6 +297,14 @@ def build_static_site(
     shutil.copy2(
         WEB_ASSETS_DIR / "outgetter_2025_season_evidence.json",
         memo_path.parent / "outgetter_2025_season_evidence.json",
+    )
+    shutil.copy2(
+        WEB_ASSETS_DIR / "outgetter_sim_vs_reality_2022_2026_report.pdf",
+        memo_path.parent / "outgetter_sim_vs_reality_2022_2026_report.pdf",
+    )
+    shutil.copy2(
+        WEB_ASSETS_DIR / "outgetter_sim_vs_reality_2022_2026_evidence.json",
+        memo_path.parent / "outgetter_sim_vs_reality_2022_2026_evidence.json",
     )
 
     files = [p for p in output_dir.rglob("*") if p.is_file()]

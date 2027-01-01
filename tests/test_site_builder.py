@@ -37,6 +37,8 @@ def test_build_static_site_outputs_valid_html_bundle_and_public_api(tmp_path: Pa
         "downloads/outgetter_executive_memo.md",
         "downloads/outgetter_2025_season_report.pdf",
         "downloads/outgetter_2025_season_evidence.json",
+        "downloads/outgetter_sim_vs_reality_2022_2026_report.pdf",
+        "downloads/outgetter_sim_vs_reality_2022_2026_evidence.json",
     )
     for rel in expected_files:
         assert (out_dir / rel).is_file(), f"missing {rel}"
@@ -134,6 +136,24 @@ def test_build_static_site_outputs_valid_html_bundle_and_public_api(tmp_path: Pa
     assert {"team_" + code for code in codes} == {
         name for name in evidence["cases"] if name.startswith("team_")
     }
+
+    assert "sim_vs_reality_report" in caps["public_static_endpoints"]
+    assert "sim_vs_reality_evidence" in caps["public_static_endpoints"]
+    assert "./downloads/outgetter_sim_vs_reality_2022_2026_report.pdf" in html
+    assert "./downloads/outgetter_sim_vs_reality_2022_2026_evidence.json" in html
+    svr_pdf = out_dir / "downloads/outgetter_sim_vs_reality_2022_2026_report.pdf"
+    assert svr_pdf.read_bytes().startswith(b"%PDF-")
+    svr_raw = (out_dir / "downloads/outgetter_sim_vs_reality_2022_2026_evidence.json").read_text(
+        encoding="utf-8"
+    )
+    assert ("/run" + "/media") not in svr_raw and ("/home" + "/") not in svr_raw
+    svr = json.loads(svr_raw)
+    assert svr["schema"] == "outgetter.sim_vs_reality_study/v1"
+    assert svr["seasons"] == [2022, 2023, 2024, 2025, 2026]
+    assert len(svr["club_seasons"]) == 150
+    assert svr["raw_trial_audit"]["status"] == "PASS"
+    assert svr["raw_trial_audit"]["paired_comparisons"] == 300
+    assert svr["reproducibility_audit"]["exact_replay_matches"] == 15
 
 
 def test_site_builder_cli_entrypoint(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
